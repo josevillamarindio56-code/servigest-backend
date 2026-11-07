@@ -45,9 +45,9 @@ docs/            # OpenAPI/Swagger
 Swagger UI: `http://localhost:3000/api/docs` (pendiente).
 
 ## Equipo
-| Integrante | Responsabilidad principal |
-|---|---|
-| I1 | BD, migraciones, seeds, autenticación y roles |
-| I2 | Solicitudes, estados, historial, reglas de negocio |
-| I3 | Frontend React |
-| I4 | Catálogos, asignaciones, notificaciones, dashboard |
+| Integrante | Rol | Responsabilidad principal |
+|---|---|---|
+| José Villamar | I1 | BD, migraciones, seeds, autenticación y roles |
+| Joseph Chicaiza | I2 | Solicitudes, estados, historial, reglas de negocio |
+| Rubén Garcia | I3 | Frontend React |
+| Integrante pendiente | I4 | Catálogos, asignaciones, notificaciones, dashboard |
