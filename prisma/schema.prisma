@@ -1,0 +1,271 @@
+// ServiGest Ecuador - Modelo de datos (PostgreSQL + Prisma)
+// Ubicación en el repo: prisma/schema.prisma
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------- Seguridad y usuarios ----------
+
+model Rol {
+  id       Int       @id @default(autoincrement())
+  nombre   String    @unique // administrador, coordinador, tecnico, cliente
+  usuarios Usuario[]
+
+  @@map("roles")
+}
+
+model Usuario {
+  id           Int      @id @default(autoincrement())
+  nombre       String
+  correo       String   @unique
+  passwordHash String   @map("password_hash")
+  rolId        Int      @map("rol_id")
+  activo       Boolean  @default(true)
+  creadoEn     DateTime @default(now()) @map("creado_en")
+  actualizadoEn DateTime @updatedAt @map("actualizado_en")
+
+  rol                Rol                @relation(fields: [rolId], references: [id])
+  cliente            Cliente?
+  tecnico            Tecnico?
+  solicitudesCreadas Solicitud[]        @relation("SolicitudCreadaPor")
+  asignacionesHechas Asignacion[]       @relation("AsignadoPor")
+  historial          HistorialEstado[]
+  adjuntosSubidos    Adjunto[]
+  notificaciones     Notificacion[]
+  tokensRecuperacion TokenRecuperacion[]
+
+  @@index([rolId])
+  @@map("usuarios")
+}
+
+model TokenRecuperacion {
+  id        Int      @id @default(autoincrement())
+  usuarioId Int      @map("usuario_id")
+  tokenHash String   @unique @map("token_hash")
+  expiraEn  DateTime @map("expira_en")
+  usado     Boolean  @default(false)
+  creadoEn  DateTime @default(now()) @map("creado_en")
+
+  usuario Usuario @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+
+  @@index([usuarioId])
+  @@map("tokens_recuperacion")
+}
+
+// ---------- Clientes, técnicos y catálogos ----------
+
+model Cliente {
+  id             Int      @id @default(autoincrement())
+  usuarioId      Int      @unique @map("usuario_id")
+  razonSocial    String   @map("razon_social")
+  identificacion String   @unique // RUC o cédula
+  telefono       String?
+  activo         Boolean  @default(true)
+  creadoEn       DateTime @default(now()) @map("creado_en")
+
+  usuario     Usuario     @relation(fields: [usuarioId], references: [id])
+  sedes       Sede[]
+  solicitudes Solicitud[]
+
+  @@map("clientes")
+}
+
+model Sede {
+  id        Int     @id @default(autoincrement())
+  clienteId Int     @map("cliente_id")
+  nombre    String
+  direccion String
+  ciudad    String  @default("Guayaquil")
+  activa    Boolean @default(true)
+
+  cliente     Cliente     @relation(fields: [clienteId], references: [id])
+  solicitudes Solicitud[]
+
+  @@unique([clienteId, nombre])
+  @@map("sedes")
+}
+
+model Especialidad {
+  id     Int     @id @default(autoincrement())
+  nombre String  @unique
+  activa Boolean @default(true)
+
+  tecnicos   TecnicoEspecialidad[]
+  categorias CategoriaServicio[]
+
+  @@map("especialidades")
+}
+
+model Tecnico {
+  id          Int      @id @default(autoincrement())
+  usuarioId   Int      @unique @map("usuario_id")
+  disponible  Boolean  @default(true)
+  cargaMaxima Int      @default(5) @map("carga_maxima") // solicitudes activas simultáneas
+  activo      Boolean  @default(true)
+  creadoEn    DateTime @default(now()) @map("creado_en")
+
+  usuario        Usuario               @relation(fields: [usuarioId], references: [id])
+  especialidades TecnicoEspecialidad[]
+  asignaciones   Asignacion[]
+
+  @@map("tecnicos")
+}
+
+model TecnicoEspecialidad {
+  tecnicoId      Int @map("tecnico_id")
+  especialidadId Int @map("especialidad_id")
+
+  tecnico      Tecnico      @relation(fields: [tecnicoId], references: [id], onDelete: Cascade)
+  especialidad Especialidad @relation(fields: [especialidadId], references: [id])
+
+  @@id([tecnicoId, especialidadId])
+  @@map("tecnico_especialidad")
+}
+
+model CategoriaServicio {
+  id             Int     @id @default(autoincrement())
+  nombre         String  @unique
+  especialidadId Int     @map("especialidad_id")
+  activa         Boolean @default(true)
+
+  especialidad Especialidad @relation(fields: [especialidadId], references: [id])
+  solicitudes  Solicitud[]
+
+  @@index([especialidadId])
+  @@map("categorias_servicio")
+}
+
+model Prioridad {
+  id         Int    @id @default(autoincrement())
+  nombre     String @unique // baja, media, alta, critica
+  plazoHoras Int    @map("plazo_horas") // base para calcular fecha_limite en el backend
+
+  solicitudes Solicitud[]
+
+  @@map("prioridades")
+}
+
+model Estado {
+  id       Int     @id @default(autoincrement())
+  nombre   String  @unique // registrada, aprobada, asignada, en_proceso, pendiente_informacion, resuelta, cerrada, cancelada
+  esFinal  Boolean @default(false) @map("es_final")
+
+  solicitudes      Solicitud[]
+  historialAnterior HistorialEstado[] @relation("EstadoAnterior")
+  historialNuevo    HistorialEstado[] @relation("EstadoNuevo")
+
+  @@map("estados")
+}
+
+// ---------- Solicitudes, asignación y auditoría ----------
+
+model Solicitud {
+  id             Int       @id @default(autoincrement())
+  codigo         String    @unique // identificador único legible, ej: SOL-2026-0001
+  clienteId      Int       @map("cliente_id")
+  sedeId         Int       @map("sede_id")
+  categoriaId    Int       @map("categoria_id")
+  prioridadId    Int       @map("prioridad_id")
+  estadoId       Int       @map("estado_id")
+  creadaPorId    Int       @map("creada_por_id")
+  descripcion    String
+  equipoAfectado String?   @map("equipo_afectado")
+  resolucion     String?   // obligatoria para cerrar (regla de negocio 1)
+  fechaLimite    DateTime? @map("fecha_limite") // la calcula el backend
+  creadaEn       DateTime  @default(now()) @map("creada_en")
+  actualizadaEn  DateTime  @updatedAt @map("actualizada_en")
+  cerradaEn      DateTime? @map("cerrada_en")
+
+  cliente      Cliente           @relation(fields: [clienteId], references: [id])
+  sede         Sede              @relation(fields: [sedeId], references: [id])
+  categoria    CategoriaServicio @relation(fields: [categoriaId], references: [id])
+  prioridad    Prioridad         @relation(fields: [prioridadId], references: [id])
+  estado       Estado            @relation(fields: [estadoId], references: [id])
+  creadaPor    Usuario           @relation("SolicitudCreadaPor", fields: [creadaPorId], references: [id])
+  adjuntos     Adjunto[]
+  asignaciones Asignacion[]
+  historial    HistorialEstado[]
+  notificaciones Notificacion[]
+
+  @@index([estadoId, prioridadId])
+  @@index([fechaLimite])
+  @@index([clienteId])
+  @@index([creadaEn])
+  @@map("solicitudes")
+}
+
+model Adjunto {
+  id            Int      @id @default(autoincrement())
+  solicitudId   Int      @map("solicitud_id")
+  nombreArchivo String   @map("nombre_archivo")
+  ruta          String
+  tipoMime      String   @map("tipo_mime")
+  tamanoBytes   Int      @map("tamano_bytes")
+  subidoPorId   Int      @map("subido_por_id")
+  subidoEn      DateTime @default(now()) @map("subido_en")
+
+  solicitud Solicitud @relation(fields: [solicitudId], references: [id], onDelete: Cascade)
+  subidoPor Usuario   @relation(fields: [subidoPorId], references: [id])
+
+  @@index([solicitudId])
+  @@map("adjuntos")
+}
+
+model Asignacion {
+  id            Int      @id @default(autoincrement())
+  solicitudId   Int      @map("solicitud_id")
+  tecnicoId     Int      @map("tecnico_id")
+  asignadoPorId Int      @map("asignado_por_id")
+  justificacion String   // obligatoria en asignación y reasignación
+  activa        Boolean  @default(true)
+  creadaEn      DateTime @default(now()) @map("creada_en")
+
+  solicitud   Solicitud @relation(fields: [solicitudId], references: [id])
+  tecnico     Tecnico   @relation(fields: [tecnicoId], references: [id])
+  asignadoPor Usuario   @relation("AsignadoPor", fields: [asignadoPorId], references: [id])
+
+  @@index([solicitudId])
+  @@index([tecnicoId, activa])
+  @@map("asignaciones")
+}
+
+// Historial inalterable: solo INSERT (ver trigger en docs/MODELO_DATOS.md)
+model HistorialEstado {
+  id               Int      @id @default(autoincrement())
+  solicitudId      Int      @map("solicitud_id")
+  estadoAnteriorId Int?     @map("estado_anterior_id")
+  estadoNuevoId    Int      @map("estado_nuevo_id")
+  usuarioId        Int      @map("usuario_id")
+  comentario       String?
+  creadoEn         DateTime @default(now()) @map("creado_en")
+
+  solicitud      Solicitud @relation(fields: [solicitudId], references: [id])
+  estadoAnterior Estado?   @relation("EstadoAnterior", fields: [estadoAnteriorId], references: [id])
+  estadoNuevo    Estado    @relation("EstadoNuevo", fields: [estadoNuevoId], references: [id])
+  usuario        Usuario   @relation(fields: [usuarioId], references: [id])
+
+  @@index([solicitudId, creadoEn])
+  @@map("historial_estados")
+}
+
+model Notificacion {
+  id          Int      @id @default(autoincrement())
+  usuarioId   Int      @map("usuario_id")
+  solicitudId Int?     @map("solicitud_id")
+  tipo        String   // registro, asignacion, cambio_estado, solicitud_informacion, cierre
+  mensaje     String
+  leida       Boolean  @default(false)
+  creadaEn    DateTime @default(now()) @map("creada_en")
+
+  usuario   Usuario    @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  solicitud Solicitud? @relation(fields: [solicitudId], references: [id])
+
+  @@index([usuarioId, leida])
+  @@map("notificaciones")
+}
