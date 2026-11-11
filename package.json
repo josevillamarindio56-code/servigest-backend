@@ -1,0 +1,28 @@
+{
+  "name": "servigest-backend",
+  "version": "1.0.0",
+  "description": "API REST (Node.js + Express + PostgreSQL) para la gestión de solicitudes de servicios técnicos.\r Proyecto Primer Parcial - Desarrollo de Aplicaciones Web Avanzado - Universidad de Guayaquil.",
+  "main": "index.js",
+  "directories": {
+    "doc": "docs"
+  },
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/josevillamarindio56-code/servigest-backend.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/josevillamarindio56-code/servigest-backend/issues"
+  },
+  "homepage": "https://github.com/josevillamarindio56-code/servigest-backend#readme",
+  "dependencies": {
+    "@prisma/client": "^6.19.3",
+    "prisma": "^6.19.3"
+  }
+}
