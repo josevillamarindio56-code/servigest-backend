@@ -1,28 +1,41 @@
 {
   "name": "servigest-backend",
   "version": "1.0.0",
-  "description": "API REST (Node.js + Express + PostgreSQL) para la gestión de solicitudes de servicios técnicos.\r Proyecto Primer Parcial - Desarrollo de Aplicaciones Web Avanzado - Universidad de Guayaquil.",
+  "description": "API REST (Node.js + Express + PostgreSQL + Prisma) para la gestión de solicitudes de servicios técnicos - ServiGest Ecuador.",
   "main": "index.js",
-  "directories": {
-    "doc": "docs"
-  },
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "start": "node index.js",
+    "dev": "nodemon index.js",
+    "test": "node --test \"tests/unit/*.test.js\"",
+    "test:integration": "node --test \"tests/integration/*.test.js\"",
+    "test:all": "node --test \"tests/unit/*.test.js\" \"tests/integration/*.test.js\"",
+    "seed": "node prisma/seed.js"
   },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/josevillamarindio56-code/servigest-backend.git"
   },
-  "keywords": [],
-  "author": "",
+  "keywords": [
+    "servigest",
+    "express",
+    "prisma",
+    "postgresql",
+    "jwt"
+  ],
+  "author": "Equipo ServiGest Ecuador (José Villamar, Joseph Chicaiza, Rubén García)",
   "license": "ISC",
   "type": "commonjs",
-  "bugs": {
-    "url": "https://github.com/josevillamarindio56-code/servigest-backend/issues"
-  },
-  "homepage": "https://github.com/josevillamarindio56-code/servigest-backend#readme",
   "dependencies": {
     "@prisma/client": "^6.19.3",
+    "bcryptjs": "^2.4.3",
+    "cors": "^2.8.6",
+    "dotenv": "^16.4.7",
+    "express": "^5.1.0",
+    "jsonwebtoken": "^9.0.2",
+    "swagger-ui-express": "^5.0.1"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.9",
     "prisma": "^6.19.3"
   }
 }

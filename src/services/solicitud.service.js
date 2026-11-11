@@ -1,0 +1,417 @@
+// Servicio: lógica de negocio para solicitudes (I2 - Joseph Chicaiza)
+const prisma = require('../config/db');
+const solicitudRepository = require('../repositories/solicitud.repository');
+const historialRepository = require('../repositories/historial.repository');
+const { crearError } = require('../middlewares/errorHandler');
+
+// ─── Tabla de transiciones válidas (por nombre de estado) ─────────────────
+const TRANSICIONES_VALIDAS = {
+  registrada:            ['aprobada', 'asignada', 'cancelada'],
+  aprobada:              ['asignada', 'cancelada'],
+  asignada:              ['en_proceso', 'pendiente_informacion', 'cancelada'],
+  en_proceso:            ['pendiente_informacion', 'resuelta', 'cancelada'],
+  pendiente_informacion: ['en_proceso', 'cancelada'],
+  resuelta:              ['cerrada', 'en_proceso'],
+  cerrada:               [], // Regla 4: no retrocede sin reapertura autorizada y auditada
+  cancelada:             [],
+};
+
+// ─── Generar código único de solicitud (ej. SOL-2026-0001) ────────────────
+async function generarCodigo(tx = prisma) {
+  const anio = new Date().getFullYear();
+  const prefijo = `SOL-${anio}-`;
+
+  const ultima = await tx.solicitud.findFirst({
+    where: { codigo: { startsWith: prefijo } },
+    orderBy: { id: 'desc' },
+    select: { codigo: true },
+  });
+
+  let siguienteNumero = 1;
+  if (ultima && ultima.codigo) {
+    const partes = ultima.codigo.split('-');
+    const ultimoNum = parseInt(partes[2], 10);
+    if (!Number.isNaN(ultimoNum)) {
+      siguienteNumero = ultimoNum + 1;
+    }
+  } else {
+    const total = await tx.solicitud.count();
+    siguienteNumero = total + 1;
+  }
+
+  return `${prefijo}${String(siguienteNumero).padStart(4, '0')}`;
+}
+
+// ─── Helpers para buscar Estado y Prioridad en BD ─────────────────────────
+async function resolverEstado(estadoInput, tx = prisma) {
+  if (!estadoInput) throw crearError(422, 'El estado es obligatorio');
+
+  const estado = typeof estadoInput === 'number' || /^\d+$/.test(String(estadoInput))
+    ? await tx.estado.findUnique({ where: { id: Number(estadoInput) } })
+    : await tx.estado.findUnique({ where: { nombre: String(estadoInput).toLowerCase().trim() } });
+
+  if (!estado) throw crearError(422, `Estado no válido: "${estadoInput}"`);
+  return estado;
+}
+
+async function resolverPrioridad({ prioridadId, prioridad }, tx = prisma) {
+  let registro = null;
+  if (prioridadId !== undefined && prioridadId !== null) {
+    registro = await tx.prioridad.findUnique({ where: { id: Number(prioridadId) } });
+  } else if (prioridad) {
+    registro = await tx.prioridad.findUnique({
+      where: { nombre: String(prioridad).toLowerCase().trim() },
+    });
+  }
+
+  if (!registro) {
+    throw crearError(422, 'Prioridad no válida o no encontrada');
+  }
+  return registro;
+}
+
+// ─── Regla 6: Calcular fechaLimite y estado de vencimiento desde backend ──
+function calcularFechaLimite(plazoHoras, fechaBase = new Date()) {
+  const fecha = new Date(fechaBase);
+  fecha.setHours(fecha.getHours() + Number(plazoHoras));
+  return fecha;
+}
+
+function calcularIndicadoresPlazo(solicitud) {
+  if (!solicitud || !solicitud.fechaLimite) {
+    return {
+      vencida: false,
+      proximaAVencer: false,
+      cumplimientoPlazo: null,
+      horasRestantes: null,
+    };
+  }
+
+  const ahora = new Date();
+  const limite = new Date(solicitud.fechaLimite);
+  const creada = solicitud.creadaEn ? new Date(solicitud.creadaEn) : ahora;
+  const esFinal = solicitud.estado?.esFinal || ['resuelta', 'cerrada', 'cancelada'].includes(solicitud.estado?.nombre);
+
+  const msRestantes = limite.getTime() - ahora.getTime();
+  const horasRestantes = Number((msRestantes / (1000 * 60 * 60)).toFixed(2));
+
+  // Si ya está cerrada o resuelta, evaluamos si cumplió dentro del plazo
+  if (esFinal) {
+    const fechaCierre = solicitud.cerradaEn ? new Date(solicitud.cerradaEn) : new Date(solicitud.actualizadaEn || ahora);
+    return {
+      vencida: false,
+      proximaAVencer: false,
+      cumplimientoPlazo: fechaCierre <= limite,
+      horasRestantes: 0,
+    };
+  }
+
+  const vencida = ahora > limite;
+  // Próxima a vencer: aún no vence, pero queda <= 20% del plazo total (o <= 4 horas)
+  const plazoTotalMs = Math.max(limite.getTime() - creada.getTime(), 1);
+  const porcentajeRestante = msRestantes / plazoTotalMs;
+  const proximaAVencer = !vencida && (porcentajeRestante <= 0.2 || msRestantes <= 4 * 60 * 60 * 1000);
+
+  return {
+    vencida,
+    proximaAVencer,
+    cumplimientoPlazo: !vencida,
+    horasRestantes,
+  };
+}
+
+function enriquecerSolicitud(solicitud) {
+  if (!solicitud) return null;
+  return {
+    ...solicitud,
+    plazo: calcularIndicadoresPlazo(solicitud),
+  };
+}
+
+const solicitudService = {
+  calcularFechaLimite,
+  calcularIndicadoresPlazo,
+  TRANSICIONES_VALIDAS,
+
+  // ── POST /api/solicitudes — Crear solicitud + primer historial en transacción
+  async crear(datos, usuario) {
+    const {
+      categoriaId,
+      prioridadId,
+      prioridad,
+      sedeId,
+      descripcion,
+      equipoAfectado,
+      clienteId: clienteIdBody,
+    } = datos;
+
+    if (!categoriaId) throw crearError(422, 'categoriaId es obligatorio');
+    if (!sedeId)      throw crearError(422, 'sedeId es obligatorio');
+    if (!descripcion || !String(descripcion).trim()) {
+      throw crearError(422, 'descripcion es obligatoria');
+    }
+    if (prioridadId === undefined && !prioridad) {
+      throw crearError(422, 'prioridadId (o prioridad) es obligatorio');
+    }
+
+    const clienteIdFinal = Number(usuario?.clienteId || clienteIdBody);
+    if (!clienteIdFinal) {
+      throw crearError(422, 'clienteId es obligatorio para registrar la solicitud');
+    }
+
+    const creadaPorIdFinal = Number(usuario?.id || datos.creadaPorId || datos.usuarioId);
+    if (!creadaPorIdFinal) {
+      throw crearError(422, 'usuarioId / creadaPorId es obligatorio');
+    }
+
+    const solicitudCreada = await prisma.$transaction(async (tx) => {
+      const prioridadObj  = await resolverPrioridad({ prioridadId, prioridad }, tx);
+      const estadoInicial = await resolverEstado('registrada', tx);
+
+      // Verificar que existan categoría y sede
+      const [categoriaExiste, sedeExiste] = await Promise.all([
+        tx.categoriaServicio.findUnique({ where: { id: Number(categoriaId) } }),
+        tx.sede.findUnique({ where: { id: Number(sedeId) } }),
+      ]);
+      if (!categoriaExiste || !categoriaExiste.activa) {
+        throw crearError(422, 'La categoría de servicio no existe o está inactiva');
+      }
+      if (!sedeExiste || !sedeExiste.activa) {
+        throw crearError(422, 'La sede indicada no existe o está inactiva');
+      }
+      if (sedeExiste.clienteId !== clienteIdFinal) {
+        throw crearError(422, 'La sede seleccionada no pertenece al cliente');
+      }
+
+      const codigo      = await generarCodigo(tx);
+      const fechaLimite = calcularFechaLimite(prioridadObj.plazoHoras);
+
+      const nueva = await tx.solicitud.create({
+        data: {
+          codigo,
+          clienteId:      clienteIdFinal,
+          sedeId:         Number(sedeId),
+          categoriaId:    Number(categoriaId),
+          prioridadId:    prioridadObj.id,
+          estadoId:       estadoInicial.id,
+          creadaPorId:    creadaPorIdFinal,
+          descripcion:    String(descripcion).trim(),
+          equipoAfectado: equipoAfectado ? String(equipoAfectado).trim() : null,
+          fechaLimite,
+        },
+        include: {
+          cliente:   { select: { id: true, razonSocial: true } },
+          sede:      { select: { id: true, nombre: true } },
+          categoria: { select: { id: true, nombre: true } },
+          prioridad: { select: { id: true, nombre: true, plazoHoras: true } },
+          estado:    { select: { id: true, nombre: true, esFinal: true } },
+        },
+      });
+
+      // Regla 7: Toda transición genera auditoría con usuario, fecha y cambio
+      await historialRepository.crear({
+        solicitudId:      nueva.id,
+        estadoAnteriorId: null,
+        estadoNuevoId:    estadoInicial.id,
+        usuarioId:        creadaPorIdFinal,
+        comentario:       'Solicitud registrada en el sistema',
+      }, tx);
+
+      return nueva;
+    });
+
+    return enriquecerSolicitud(solicitudCreada);
+  },
+
+  // ── GET /api/solicitudes/:id — Obtener detalle con visibilidad por rol
+  async obtenerPorId(id, usuario) {
+    const solicitud = await solicitudRepository.buscarPorId(id);
+    if (!solicitud) throw crearError(404, 'Solicitud no encontrada');
+
+    // Regla 3: Un cliente solo puede consultar sus propios registros (devolver 404 según contrato)
+    if (usuario?.rol === 'cliente' && solicitud.clienteId !== Number(usuario.clienteId)) {
+      throw crearError(404, 'Solicitud no encontrada');
+    }
+
+    // Visibilidad técnico: solo ve las asignadas a su cargo (devolver 404 según contrato)
+    if (usuario?.rol === 'tecnico') {
+      const asignada = solicitud.asignaciones.some(
+        (a) => a.activa && (a.tecnicoId === Number(usuario.tecnicoId) || a.tecnico?.usuarioId === Number(usuario.id))
+      );
+      if (!asignada) throw crearError(404, 'Solicitud no encontrada');
+    }
+
+    return enriquecerSolicitud(solicitud);
+  },
+
+  // ── GET /api/solicitudes — Listado paginado y filtrado
+  async listar(query, usuario) {
+    const {
+      page = 1,
+      limit = 20,
+      estado,
+      estadoId,
+      prioridad,
+      prioridadId,
+      categoriaId,
+      clienteId,
+      fechaDesde,
+      fechaHasta,
+      vencidas,
+      porVencer,
+    } = query;
+
+    const where = {};
+
+    if (estadoId) {
+      where.estadoId = Number(estadoId);
+    } else if (estado) {
+      where.estado = { nombre: String(estado).toLowerCase().trim() };
+    }
+
+    if (prioridadId) {
+      where.prioridadId = Number(prioridadId);
+    } else if (prioridad) {
+      where.prioridad = { nombre: String(prioridad).toLowerCase().trim() };
+    }
+
+    if (categoriaId) where.categoriaId = Number(categoriaId);
+    if (clienteId)   where.clienteId   = Number(clienteId);
+
+    // Filtro por rango de fechas de creación
+    if (fechaDesde || fechaHasta) {
+      where.creadaEn = {};
+      if (fechaDesde) where.creadaEn.gte = new Date(fechaDesde);
+      if (fechaHasta) where.creadaEn.lte = new Date(fechaHasta);
+    }
+
+    // Filtro de vencidas
+    if (vencidas === 'true') {
+      where.fechaLimite = { lt: new Date() };
+      where.estado = { ...(where.estado || {}), esFinal: false };
+    }
+
+    // Filtro de próximas a vencer (en las próximas 4 horas y no finalizadas)
+    if (porVencer === 'true') {
+      const ahora  = new Date();
+      const limite = new Date(ahora.getTime() + 4 * 60 * 60 * 1000);
+      where.fechaLimite = { gt: ahora, lte: limite };
+      where.estado = { ...(where.estado || {}), esFinal: false };
+    }
+
+    // Visibilidad por rol en el listado
+    if (usuario?.rol === 'cliente') {
+      where.clienteId = Number(usuario.clienteId);
+    } else if (usuario?.rol === 'tecnico') {
+      where.asignaciones = {
+        some: {
+          activa: true,
+          ...(usuario.tecnicoId
+            ? { tecnicoId: Number(usuario.tecnicoId) }
+            : { tecnico: { usuarioId: Number(usuario.id) } }),
+        },
+      };
+    }
+
+    const resultado = await solicitudRepository.listar({
+      where,
+      page: Number(page),
+      limit: Number(limit),
+    });
+
+    return {
+      ...resultado,
+      solicitudes: resultado.solicitudes.map(enriquecerSolicitud),
+    };
+  },
+
+  // ── PATCH /api/solicitudes/:id/estado — Cambiar estado con reglas de negocio
+  async cambiarEstado(id, { estadoNuevoNombre, resolucion, comentario }, usuario) {
+    const solicitud = await solicitudRepository.buscarPorId(id);
+    if (!solicitud) throw crearError(404, 'Solicitud no encontrada');
+
+    // Regla 3: Cliente no puede modificar estados ni ver solicitudes ajenas
+    if (usuario?.rol === 'cliente') {
+      if (solicitud.clienteId !== Number(usuario.clienteId)) {
+        throw crearError(404, 'Solicitud no encontrada');
+      }
+      throw crearError(403, 'El rol cliente no está autorizado para cambiar el estado de la solicitud');
+    }
+
+    // Regla 2: Un técnico solo podrá modificar las solicitudes autorizadas y asignadas a su cargo
+    if (usuario?.rol === 'tecnico') {
+      const asignada = solicitud.asignaciones.some(
+        (a) => a.activa && (a.tecnicoId === Number(usuario.tecnicoId) || a.tecnico?.usuarioId === Number(usuario.id))
+      );
+      if (!asignada) {
+        throw crearError(403, 'No tienes permiso para modificar una solicitud que no está asignada a tu cargo');
+      }
+    }
+
+    const estadoActualNombre = solicitud.estado.nombre;
+    const estadoDestinoObj   = await resolverEstado(estadoNuevoNombre);
+    const destinoNombre      = estadoDestinoObj.nombre;
+
+    // Regla 4: Una solicitud cerrada no podrá retroceder sin reapertura autorizada y auditada
+    if (estadoActualNombre === 'cerrada') {
+      throw crearError(409, 'Una solicitud cerrada no puede cambiar de estado sin reapertura autorizada');
+    }
+
+    // Verificar tabla de transiciones válidas → 409 Conflict si no es válida
+    const permitidos = TRANSICIONES_VALIDAS[estadoActualNombre] || [];
+    if (!permitidos.includes(destinoNombre)) {
+      throw crearError(
+        409,
+        `Transición de estado inválida: no se puede pasar de "${estadoActualNombre}" a "${destinoNombre}"`
+      );
+    }
+
+    // Regla 1: No cerrar solicitudes sin resolución documentada → 422 Unprocessable Entity
+    const resolucionFinal = resolucion?.trim() || solicitud.resolucion?.trim();
+    if (destinoNombre === 'cerrada' && !resolucionFinal) {
+      throw crearError(422, 'No se puede cerrar la solicitud sin una resolución documentada');
+    }
+
+    const usuarioAccionId = Number(usuario?.id || solicitud.creadaPorId);
+
+    // Regla 7 y 8: Actualizar estado y generar auditoría en una misma transacción
+    const actualizada = await prisma.$transaction(async (tx) => {
+      const sol = await tx.solicitud.update({
+        where: { id: Number(id) },
+        data: {
+          estadoId: estadoDestinoObj.id,
+          ...(resolucion?.trim() && { resolucion: resolucion.trim() }),
+          ...(destinoNombre === 'cerrada' && { cerradaEn: new Date() }),
+        },
+        include: {
+          cliente:   { select: { id: true, razonSocial: true } },
+          sede:      { select: { id: true, nombre: true } },
+          categoria: { select: { id: true, nombre: true } },
+          prioridad: { select: { id: true, nombre: true, plazoHoras: true } },
+          estado:    { select: { id: true, nombre: true, esFinal: true } },
+        },
+      });
+
+      await historialRepository.crear({
+        solicitudId:      id,
+        estadoAnteriorId: solicitud.estadoId,
+        estadoNuevoId:    estadoDestinoObj.id,
+        usuarioId:        usuarioAccionId,
+        comentario:       comentario?.trim() || `Estado cambiado de "${estadoActualNombre}" a "${destinoNombre}"`,
+      }, tx);
+
+      return sol;
+    });
+
+    return enriquecerSolicitud(actualizada);
+  },
+
+  // ── GET /api/solicitudes/:id/historial — Consultar auditoría inalterable
+  async obtenerHistorial(id, usuario) {
+    // Reutiliza la validación de existencia y visibilidad por rol
+    await this.obtenerPorId(id, usuario);
+    return await historialRepository.obtenerPorSolicitud(id);
+  },
+};
+
+module.exports = solicitudService;
