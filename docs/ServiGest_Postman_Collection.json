@@ -1,0 +1,314 @@
+{
+  "info": {
+    "name": "ServiGest Ecuador - Semana 1 Completa",
+    "_postman_id": "a1b2c3d4-e5f6-4a5b-8c9d-0e1f2a3b4c5d",
+    "description": "Colección completa de Postman para ServiGest Ecuador (Semana 1: I1 Auth/Usuarios, I2 Solicitudes/Historial, I4 Catálogos/Clientes/Técnicos). Al ejecutar cualquiera de los logins de la carpeta 2, el token JWT se guarda automáticamente en la variable {{token}}.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:3000/api" },
+    { "key": "token", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "1. Salud del Servidor",
+      "item": [
+        {
+          "name": "GET /api/salud",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/salud"
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Autenticación, Perfiles y Usuarios (I1)",
+      "item": [
+        {
+          "name": "POST /api/auth/login (Administrador - guarda token automático)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const res = pm.response.json();",
+                  "if (res && res.data && res.data.token) {",
+                  "  pm.collectionVariables.set('token', res.data.token);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"correo\": \"admin@servigest.test\",\n  \"password\": \"123456\"\n}"
+            },
+            "url": "{{baseUrl}}/auth/login"
+          }
+        },
+        {
+          "name": "POST /api/auth/login (Coordinador - guarda token automático)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const res = pm.response.json();",
+                  "if (res && res.data && res.data.token) {",
+                  "  pm.collectionVariables.set('token', res.data.token);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"correo\": \"coordinador@servigest.test\",\n  \"password\": \"123456\"\n}"
+            },
+            "url": "{{baseUrl}}/auth/login"
+          }
+        },
+        {
+          "name": "POST /api/auth/login (Técnico - guarda token automático)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const res = pm.response.json();",
+                  "if (res && res.data && res.data.token) {",
+                  "  pm.collectionVariables.set('token', res.data.token);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"correo\": \"tecnico@servigest.test\",\n  \"password\": \"123456\"\n}"
+            },
+            "url": "{{baseUrl}}/auth/login"
+          }
+        },
+        {
+          "name": "POST /api/auth/login (Cliente 1 - guarda token automático)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const res = pm.response.json();",
+                  "if (res && res.data && res.data.token) {",
+                  "  pm.collectionVariables.set('token', res.data.token);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"correo\": \"cliente@servigest.test\",\n  \"password\": \"123456\"\n}"
+            },
+            "url": "{{baseUrl}}/auth/login"
+          }
+        },
+        {
+          "name": "GET /api/auth/perfil",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+            "url": "{{baseUrl}}/auth/perfil"
+          }
+        },
+        {
+          "name": "PATCH /api/auth/perfil",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"nombre\": \"José Villamar (Admin)\"\n}"
+            },
+            "url": "{{baseUrl}}/auth/perfil"
+          }
+        },
+        {
+          "name": "POST /api/auth/recuperar",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"correo\": \"cliente@servigest.test\"\n}"
+            },
+            "url": "{{baseUrl}}/auth/recuperar"
+          }
+        },
+        {
+          "name": "GET /api/usuarios (Solo Admin)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+            "url": "{{baseUrl}}/usuarios"
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Catálogos, Clientes y Técnicos (I4)",
+      "item": [
+        {
+          "name": "GET /api/especialidades",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+            "url": "{{baseUrl}}/especialidades"
+          }
+        },
+        {
+          "name": "DELETE /api/especialidades/1 (Prueba 409 Integridad Referencial)",
+          "request": {
+            "method": "DELETE",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+            "url": "{{baseUrl}}/especialidades/1"
+          }
+        },
+        {
+          "name": "GET /api/categorias-servicio",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+            "url": "{{baseUrl}}/categorias-servicio"
+          }
+        },
+        {
+          "name": "GET /api/prioridades",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+            "url": "{{baseUrl}}/prioridades"
+          }
+        },
+        {
+          "name": "GET /api/estados",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+            "url": "{{baseUrl}}/estados"
+          }
+        },
+        {
+          "name": "GET /api/clientes",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+            "url": "{{baseUrl}}/clientes"
+          }
+        },
+        {
+          "name": "GET /api/clientes/1/sedes",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+            "url": "{{baseUrl}}/clientes/1/sedes"
+          }
+        },
+        {
+          "name": "GET /api/tecnicos",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+            "url": "{{baseUrl}}/tecnicos"
+          }
+        },
+        {
+          "name": "GET /api/tecnicos/disponibles",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+            "url": "{{baseUrl}}/tecnicos/disponibles"
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Solicitudes, Estados e Historial (I2)",
+      "item": [
+        {
+          "name": "GET /api/solicitudes (Paginado)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+            "url": "{{baseUrl}}/solicitudes?page=1&limit=10"
+          }
+        },
+        {
+          "name": "POST /api/solicitudes (Registrar nueva)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"clienteId\": 1,\n  \"sedeId\": 1,\n  \"categoriaId\": 1,\n  \"prioridad\": \"alta\",\n  \"descripcion\": \"El equipo de aire acondicionado no enfría en sala de servidores\",\n  \"equipoAfectado\": \"Split Inverter AC-01\"\n}"
+            },
+            "url": "{{baseUrl}}/solicitudes"
+          }
+        },
+        {
+          "name": "GET /api/solicitudes/1 (Detalle y Plazo)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+            "url": "{{baseUrl}}/solicitudes/1"
+          }
+        },
+        {
+          "name": "GET /api/solicitudes/1/historial (Auditoría inalterable)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+            "url": "{{baseUrl}}/solicitudes/1/historial"
+          }
+        },
+        {
+          "name": "PATCH /api/solicitudes/1/estado (Cambiar estado)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"estadoNuevo\": \"aprobada\",\n  \"comentario\": \"Solicitud revisada y aprobada por coordinación\"\n}"
+            },
+            "url": "{{baseUrl}}/solicitudes/1/estado"
+          }
+        }
+      ]
+    }
+  ]
+}
