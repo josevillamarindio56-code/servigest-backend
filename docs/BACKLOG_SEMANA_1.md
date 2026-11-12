@@ -2,6 +2,14 @@
 
 Estados: [ ] por hacer, [~] en curso, [x] hecho
 
+## Equipo del Proyecto
+| Rol | Integrante | Responsabilidad principal |
+|---|---|---|
+| I1 | José Villamar | Base de datos, migraciones, seeds, autenticación JWT y roles |
+| I2 | Joseph Chicaiza | Estructura del backend, solicitudes, estados, historial y reglas de negocio |
+| I3 | Rubén García | Frontend React (rutas protegidas, formularios, vistas por rol) |
+| I4 | Jonathan Vergara | Catálogos, clientes, sedes, técnicos, asignaciones, notificaciones y dashboard |
+
 ## Día 1: Arranque (todos)
 - [x] Repartir roles I1-I4
 - [x] Crear repos y ramas main/develop, invitar al equipo

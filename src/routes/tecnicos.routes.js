@@ -1,4 +1,4 @@
-// Rutas de Técnicos (I4 - Semana 1)
+// Rutas de Técnicos (I4 - Jonathan Vergara - Semana 1)
 const express = require('express');
 const router = express.Router();
 const tecnicoController = require('../controllers/tecnico.controller');

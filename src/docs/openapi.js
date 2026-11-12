@@ -39,7 +39,8 @@ module.exports = {
       'API REST de gestión de solicitudes de servicios técnicos.\n\n' +
       '- **I1 (José Villamar):** Seguridad, Autenticación JWT, Recuperación de contraseña, Perfiles y Usuarios.\n' +
       '- **I2 (Joseph Chicaiza):** Solicitudes, Estados, Historial inalterable, Reglas de negocio y Plazos.\n' +
-      '- **I4:** Catálogos (Especialidades, Categorías, Prioridades, Estados), Clientes, Sedes y Técnicos.',
+      '- **I3 (Rubén García):** Integración Frontend React, Rutas Protegidas y Vistas por Rol.\n' +
+      '- **I4 (Jonathan Vergara):** Catálogos (Especialidades, Categorías, Prioridades, Estados), Clientes, Sedes y Técnicos.',
   },
   servers: [{ url: 'http://localhost:3000', description: 'Local' }],
   tags: [

@@ -1,4 +1,4 @@
-// Controlador de Técnicos (I4 - Semana 1)
+// Controlador de Técnicos (I4 - Jonathan Vergara - Semana 1)
 const tecnicoService = require('../services/tecnico.service');
 
 const tecnicoController = {

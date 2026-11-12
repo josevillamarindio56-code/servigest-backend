@@ -1,4 +1,4 @@
-// Controlador de Catálogos (I4 - Semana 1)
+// Controlador de Catálogos (I4 - Jonathan Vergara - Semana 1)
 const catalogoService = require('../services/catalogo.service');
 
 const catalogoController = {

@@ -1,4 +1,4 @@
-// Servicio de Clientes y Sedes con validación de duplicados e integridad referencial (I4 - Semana 1)
+// Servicio de Clientes y Sedes con validación de duplicados e integridad referencial (I4 - Jonathan Vergara - Semana 1)
 const prisma = require('../config/db');
 const { crearError } = require('../middlewares/errorHandler');
 const { hashPassword } = require('../utils/seguridad');

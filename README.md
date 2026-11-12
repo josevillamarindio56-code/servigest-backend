@@ -50,5 +50,5 @@ Swagger UI disponible en: `http://localhost:3000/api/docs`
 |---|---|---|
 | José Villamar | I1 | BD, migraciones, seeds, autenticación JWT, recuperación de clave, perfiles y roles |
 | Joseph Chicaiza | I2 | Solicitudes, estados, historial inalterable, reglas de negocio y plazos |
-| Rubén Garcia | I3 | Frontend React (Vite, Router, AuthContext, vistas por rol) |
-| Integrante pendiente | I4 | Catálogos, clientes, sedes, técnicos, asignaciones, notificaciones y dashboard |
+| Rubén García | I3 | Frontend React (Vite, Router, AuthContext, vistas por rol) |
+| Jonathan Vergara | I4 | Catálogos, clientes, sedes, técnicos, asignaciones, notificaciones y dashboard |

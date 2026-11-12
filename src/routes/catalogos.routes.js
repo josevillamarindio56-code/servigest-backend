@@ -1,4 +1,4 @@
-// Rutas de Catálogos: Especialidades, Categorías, Prioridades y Estados (I4 - Semana 1)
+// Rutas de Catálogos: Especialidades, Categorías, Prioridades y Estados (I4 - Jonathan Vergara - Semana 1)
 const express = require('express');
 const router = express.Router();
 const catalogoController = require('../controllers/catalogo.controller');

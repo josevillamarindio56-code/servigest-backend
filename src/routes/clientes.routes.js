@@ -1,4 +1,4 @@
-// Rutas de Clientes y Sedes (I4 - Semana 1)
+// Rutas de Clientes y Sedes (I4 - Jonathan Vergara - Semana 1)
 const express = require('express');
 const router = express.Router();
 const clienteController = require('../controllers/cliente.controller');

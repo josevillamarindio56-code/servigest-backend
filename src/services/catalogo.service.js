@@ -1,4 +1,4 @@
-// Servicio de Catálogos: Especialidades, Categorías de Servicio, Prioridades y Estados (I4 - Semana 1)
+// Servicio de Catálogos: Especialidades, Categorías de Servicio, Prioridades y Estados (I4 - Jonathan Vergara - Semana 1)
 const prisma = require('../config/db');
 const { crearError } = require('../middlewares/errorHandler');
 

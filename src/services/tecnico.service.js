@@ -1,4 +1,4 @@
-// Servicio de Técnicos con validación de duplicados, disponibilidad y carga (I4 - Semana 1)
+// Servicio de Técnicos con validación de duplicados, disponibilidad y carga (I4 - Jonathan Vergara - Semana 1)
 const prisma = require('../config/db');
 const { crearError } = require('../middlewares/errorHandler');
 const { hashPassword } = require('../utils/seguridad');

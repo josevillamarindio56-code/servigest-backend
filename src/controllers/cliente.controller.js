@@ -1,4 +1,4 @@
-// Controlador de Clientes y Sedes (I4 - Semana 1)
+// Controlador de Clientes y Sedes (I4 - Jonathan Vergara - Semana 1)
 const clienteService = require('../services/cliente.service');
 
 const clienteController = {
