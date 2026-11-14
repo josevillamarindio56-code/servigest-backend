@@ -37,10 +37,10 @@ module.exports = {
     version: '1.0.0',
     description:
       'API REST de gestión de solicitudes de servicios técnicos.\n\n' +
-      '- **I1 (José Villamar):** Seguridad, Autenticación JWT, Recuperación de contraseña, Perfiles y Usuarios.\n' +
+      '- **I1 (José Villamar):** Seguridad, Autenticación JWT, Recuperación de contraseña, Perfiles, Usuarios, Adjuntos y Reapertura Autorizada.\n' +
       '- **I2 (Joseph Chicaiza):** Solicitudes, Estados, Historial inalterable, Reglas de negocio y Plazos.\n' +
-      '- **I3 (Rubén García):** Integración Frontend React, Rutas Protegidas y Vistas por Rol.\n' +
-      '- **I4 (Jonathan Vergara):** Catálogos (Especialidades, Categorías, Prioridades, Estados), Clientes, Sedes y Técnicos.',
+      '- **I3 (Rubén García):** Integración Frontend React, Rutas Protegidas, Vistas por Rol, Campana SSE y Gráficos.\n' +
+      '- **I4 (Jonathan Vergara):** Catálogos, Clientes, Sedes, Técnicos, Asignaciones Justificadas, Notificaciones SSE y Dashboard Gerencial.',
   },
   servers: [{ url: 'http://localhost:3000', description: 'Local' }],
   tags: [
@@ -51,6 +51,10 @@ module.exports = {
     { name: 'Clientes y Sedes' },
     { name: 'Técnicos' },
     { name: 'Solicitudes' },
+    { name: 'Asignaciones y Reapertura' },
+    { name: 'Adjuntos' },
+    { name: 'Notificaciones y SSE' },
+    { name: 'Dashboard Gerencial' },
   ],
   components: {
     securitySchemes: {
@@ -327,6 +331,129 @@ module.exports = {
           409: respuestaError('Transición inválida o solicitud cerrada', 'Transición de estado inválida'),
           422: respuestaError('Falta resolución al cerrar o estado inexistente', 'No se puede cerrar la solicitud sin una resolución documentada'),
         },
+      },
+    },
+    '/api/solicitudes/{id}/reabrir': {
+      post: {
+        tags: ['Asignaciones y Reapertura'],
+        summary: 'Reapertura autorizada de solicitud cerrada (I1)',
+        description: 'Permite pasar una solicitud de `cerrada` a `en_proceso` exclusivamente por `coordinador` o `administrador`, con comentario obligatorio y auditoría.',
+        parameters: [idParam],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              example: { comentario: 'El cliente reporta que la falla persistió tras 24 horas de prueba' },
+            },
+          },
+        },
+        responses: {
+          200: { description: 'Solicitud reabierta en estado en_proceso' },
+          403: respuestaError('Rol sin permiso', 'Solo el coordinador o administrador está autorizado para reabrir una solicitud cerrada'),
+          409: respuestaError('La solicitud no está cerrada', 'Solo se pueden reabrir solicitudes en estado "cerrada"'),
+          422: respuestaError('Comentario faltante', 'El comentario de justificación es obligatorio para la reapertura autorizada'),
+        },
+      },
+    },
+    '/api/solicitudes/{id}/asignaciones': {
+      post: {
+        tags: ['Asignaciones y Reapertura'],
+        summary: 'Asignar o reasignar técnico con justificación (I4)',
+        description: 'Valida especialidad de la categoría, disponibilidad y carga máxima. Si ya tenía asignación activa, la desactiva y registra la reasignación.',
+        parameters: [idParam],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              example: { tecnicoId: 1, justificacion: 'Técnico especialista disponible con capacidad de carga' },
+            },
+          },
+        },
+        responses: {
+          201: { description: 'Asignación creada y solicitud actualizada a asignada' },
+          403: respuestaError('Rol sin permiso', 'Solo el coordinador o administrador puede asignar técnicos'),
+          422: respuestaError('Regla de negocio incumplida', 'El técnico no posee la especialidad requerida / carga máxima alcanzada'),
+        },
+      },
+      get: {
+        tags: ['Asignaciones y Reapertura'],
+        summary: 'Historial de asignaciones de una solicitud (I4)',
+        parameters: [idParam],
+        responses: { 200: { description: 'Lista de asignaciones' } },
+      },
+    },
+    '/api/solicitudes/{id}/adjuntos': {
+      post: {
+        tags: ['Adjuntos'],
+        summary: 'Subir archivo adjunto a la solicitud (I1)',
+        description: 'Soporta `multipart/form-data` (campo `archivo`) o JSON Base64. Valida tipos permitidos y tamaño máximo de 5 MB.',
+        parameters: [idParam],
+        responses: {
+          201: { description: 'Adjunto registrado' },
+          422: respuestaError('Tipo o tamaño inválido', 'Tipo de archivo no permitido / supera 5 MB'),
+        },
+      },
+      get: {
+        tags: ['Adjuntos'],
+        summary: 'Listar archivos adjuntos de una solicitud (I1)',
+        parameters: [idParam],
+        responses: { 200: { description: 'Lista de adjuntos' } },
+      },
+    },
+    '/api/adjuntos/{id}': {
+      get: {
+        tags: ['Adjuntos'],
+        summary: 'Descargar archivo adjunto respetando visibilidad por rol (I1)',
+        parameters: [idParam],
+        responses: {
+          200: { description: 'Archivo descargado' },
+          404: respuestaError('No encontrado o sin visibilidad sobre la solicitud', 'Solicitud no encontrada'),
+        },
+      },
+    },
+    '/api/notificaciones': {
+      get: {
+        tags: ['Notificaciones y SSE'],
+        summary: 'Listar notificaciones del usuario autenticado (I4)',
+        parameters: [{ name: 'leida', in: 'query', schema: { type: 'boolean' } }],
+        responses: { 200: { description: 'Listado de notificaciones y contador de no leídas' } },
+      },
+    },
+    '/api/notificaciones/stream': {
+      get: {
+        tags: ['Notificaciones y SSE'],
+        summary: 'Canal en tiempo real mediante Server-Sent Events (SSE) (I4)',
+        description: 'Mantiene conexión abierta `text/event-stream` y emite eventos `notificacion` en vivo.',
+        responses: { 200: { description: 'Stream SSE activo' } },
+      },
+    },
+    '/api/notificaciones/{id}/leida': {
+      patch: {
+        tags: ['Notificaciones y SSE'],
+        summary: 'Marcar notificación como leída (I4)',
+        parameters: [idParam],
+        responses: { 200: { description: 'Notificación actualizada' } },
+      },
+    },
+    '/api/notificaciones/leer-todas': {
+      patch: {
+        tags: ['Notificaciones y SSE'],
+        summary: 'Marcar todas las notificaciones del usuario como leídas (I4)',
+        responses: { 200: { description: 'Notificaciones marcadas como leídas' } },
+      },
+    },
+    '/api/dashboard/indicadores': {
+      get: {
+        tags: ['Dashboard Gerencial'],
+        summary: 'Obtener métricas gerenciales, SLA, carga por técnico y evolución temporal (I4)',
+        parameters: [
+          { name: 'desde', in: 'query', schema: { type: 'string', format: 'date' } },
+          { name: 'hasta', in: 'query', schema: { type: 'string', format: 'date' } },
+          { name: 'prioridadId', in: 'query', schema: { type: 'integer' } },
+          { name: 'categoriaId', in: 'query', schema: { type: 'integer' } },
+          { name: 'tecnicoId', in: 'query', schema: { type: 'integer' } },
+        ],
+        responses: { 200: { description: 'Indicadores calculados desde PostgreSQL' } },
       },
     },
   },

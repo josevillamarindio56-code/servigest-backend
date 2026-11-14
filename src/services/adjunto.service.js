@@ -1,0 +1,152 @@
+// Servicio de Archivos Adjuntos con validación de tipo, tamaño y visibilidad por rol
+// (I1 - José Villamar - Semana 2)
+const fs = require('node:fs');
+const path = require('node:path');
+const prisma = require('../config/db');
+const solicitudService = require('./solicitud.service');
+const { crearError } = require('../middlewares/errorHandler');
+
+const UPLOADS_DIR = path.join(__dirname, '..', '..', 'uploads', 'adjuntos');
+const TAMANO_MAXIMO_BYTES = 5 * 1024 * 1024; // 5 MB
+
+const TIPOS_MIME_PERMITIDOS = new Set([
+  'application/pdf',
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+  'text/plain',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+]);
+
+const EXTENSIONES_PERMITIDAS = new Set([
+  '.pdf',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.txt',
+  '.doc',
+  '.docx',
+]);
+
+function asegurarDirectorioUploads() {
+  if (!fs.existsSync(UPLOADS_DIR)) {
+    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+  }
+}
+
+function sanitizarNombreArchivo(nombre) {
+  return String(nombre || 'adjunto.txt')
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .slice(0, 120);
+}
+
+const adjuntoService = {
+  TAMANO_MAXIMO_BYTES,
+  TIPOS_MIME_PERMITIDOS,
+
+  // POST /api/solicitudes/:id/adjuntos
+  async subirAdjunto(solicitudId, archivoInfo, usuario) {
+    // 1. Verificar existencia y visibilidad de la solicitud según el rol (404 si es ajena)
+    const solicitud = await solicitudService.obtenerPorId(Number(solicitudId), usuario);
+
+    if (!archivoInfo || !archivoInfo.nombreArchivo) {
+      throw crearError(400, 'Debe enviar un archivo válido (campo archivo)', 'VALIDACION_FALLIDA');
+    }
+
+    const nombreOriginal = String(archivoInfo.nombreArchivo).trim();
+    const ext = path.extname(nombreOriginal).toLowerCase();
+    const tipoMime = String(archivoInfo.tipoMime || 'application/octet-stream').toLowerCase().trim();
+    const buffer = Buffer.isBuffer(archivoInfo.buffer)
+      ? archivoInfo.buffer
+      : Buffer.from(archivoInfo.buffer || '');
+
+    const tamanoBytes = archivoInfo.tamanoBytes !== undefined
+      ? Number(archivoInfo.tamanoBytes)
+      : buffer.length;
+
+    if (tamanoBytes <= 0) {
+      throw crearError(400, 'El archivo adjunto está vacío', 'VALIDACION_FALLIDA');
+    }
+
+    // 2. Validar tamaño máximo (5 MB)
+    if (tamanoBytes > TAMANO_MAXIMO_BYTES) {
+      throw crearError(
+        422,
+        `El archivo supera el tamaño máximo permitido de 5 MB (${tamanoBytes} bytes)`,
+        'TAMANO_ARCHIVO_EXCEDIDO'
+      );
+    }
+
+    // 3. Validar tipo MIME y extensión permitida
+    const mimeValido = TIPOS_MIME_PERMITIDOS.has(tipoMime);
+    const extValida = !ext || EXTENSIONES_PERMITIDAS.has(ext);
+    if (!mimeValido || !extValida) {
+      throw crearError(
+        422,
+        `Tipo de archivo no permitido (${tipoMime}). Formatos aceptados: PDF, PNG, JPG, WEBP, TXT, DOC, DOCX`,
+        'TIPO_ARCHIVO_NO_PERMITIDO'
+      );
+    }
+
+    asegurarDirectorioUploads();
+    const nombreSeguro = `${Date.now()}_${solicitud.id}_${sanitizarNombreArchivo(nombreOriginal)}`;
+    const rutaFisica = path.join(UPLOADS_DIR, nombreSeguro);
+    fs.writeFileSync(rutaFisica, buffer);
+
+    const subidoPorId = Number(usuario?.id || solicitud.creadaPorId);
+
+    const adjunto = await prisma.adjunto.create({
+      data: {
+        solicitudId: solicitud.id,
+        nombreArchivo: nombreOriginal,
+        ruta: nombreSeguro,
+        tipoMime,
+        tamanoBytes,
+        subidoPorId,
+      },
+      include: {
+        subidoPor: { select: { id: true, nombre: true, correo: true } },
+      },
+    });
+
+    return adjunto;
+  },
+
+  // GET /api/solicitudes/:id/adjuntos
+  async listarPorSolicitud(solicitudId, usuario) {
+    await solicitudService.obtenerPorId(Number(solicitudId), usuario);
+
+    return await prisma.adjunto.findMany({
+      where: { solicitudId: Number(solicitudId) },
+      orderBy: { subidoEn: 'desc' },
+      include: {
+        subidoPor: { select: { id: true, nombre: true, correo: true } },
+      },
+    });
+  },
+
+  // GET /api/adjuntos/:id
+  async obtenerAdjuntoParaDescarga(adjuntoId, usuario) {
+    const adjunto = await prisma.adjunto.findUnique({
+      where: { id: Number(adjuntoId) },
+      include: {
+        subidoPor: { select: { id: true, nombre: true } },
+      },
+    });
+
+    if (!adjunto) {
+      throw crearError(404, 'Archivo adjunto no encontrado', 'NO_ENCONTRADO');
+    }
+
+    // Validar visibilidad de la solicitud asociada (lanza 404 si el cliente o técnico no tiene acceso)
+    await solicitudService.obtenerPorId(adjunto.solicitudId, usuario);
+
+    const rutaFisica = path.join(UPLOADS_DIR, path.basename(adjunto.ruta));
+    return { adjunto, rutaFisica };
+  },
+};
+
+module.exports = adjuntoService;
