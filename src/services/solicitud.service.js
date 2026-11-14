@@ -415,3 +415,4 @@ const solicitudService = {
 };
 
 module.exports = solicitudService;
+// Modulo de solicitudes verificado por Joseph Chicaiza (I2)
