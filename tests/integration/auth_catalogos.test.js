@@ -141,3 +141,108 @@ test('GET /tecnicos y /tecnicos/disponibles devuelven técnicos con su carga act
   const disp = await api('GET', '/tecnicos/disponibles', tokenAdmin);
   assert.equal(disp.status, 200);
 });
+
+// ─── Semana 2: Adjuntos, Asignaciones, Reapertura, Notificaciones y Dashboard ─
+test('Semana 2: flujo completo de solicitud con adjuntos, asignación justificada, cierre y reapertura autorizada', async () => {
+  // 1. Cliente registra nueva solicitud
+  const clientes = await api('GET', '/clientes', tokenCliente);
+  const miCliente = clientes.body.data[0];
+  const sedeId = miCliente.sedes[0].id;
+  const categorias = await api('GET', '/categorias-servicio', tokenCliente);
+  const catClima = categorias.body.data.find((c) => c.nombre.toLowerCase().includes('aire')) || categorias.body.data[0];
+
+  const creada = await api('POST', '/solicitudes', tokenCliente, {
+    categoriaId: catClima.id,
+    sedeId,
+    prioridad: 'alta',
+    descripcion: 'Equipo central presenta vibración y fuga de agua',
+    equipoAfectado: 'Chiller Piso 2',
+  });
+  assert.equal(creada.status, 201);
+  const solId = creada.body.data.id;
+
+  // 2. Subir archivo adjunto válido (PDF) y rechazar archivo no permitido (.exe)
+  const adjInvalido = await api('POST', `/solicitudes/${solId}/adjuntos`, tokenCliente, {
+    nombreArchivo: 'malware.exe',
+    tipoMime: 'application/x-msdownload',
+    contenido: 'binario',
+  });
+  assert.equal(adjInvalido.status, 422);
+
+  const adjValido = await api('POST', `/solicitudes/${solId}/adjuntos`, tokenCliente, {
+    nombreArchivo: 'informe_tecnico.pdf',
+    tipoMime: 'application/pdf',
+    contenido: 'Reporte de inspección inicial PDF',
+  });
+  assert.equal(adjValido.status, 201);
+  const adjId = adjValido.body.data.id;
+
+  const listaAdj = await api('GET', `/solicitudes/${solId}/adjuntos`, tokenCliente);
+  assert.equal(listaAdj.status, 200);
+  assert.equal(listaAdj.body.data.length, 1);
+
+  const descAdj = await api('GET', `/adjuntos/${adjId}?meta=true`, tokenCliente);
+  assert.equal(descAdj.status, 200);
+  assert.equal(descAdj.body.data.nombreArchivo, 'informe_tecnico.pdf');
+
+  // 3. Asignar técnico con justificación obligatoria (I4)
+  const tecnicos = await api('GET', '/tecnicos', tokenAdmin);
+  const tecnico = tecnicos.body.data[0];
+
+  const asigSinJustificacion = await api('POST', `/solicitudes/${solId}/asignaciones`, tokenAdmin, {
+    tecnicoId: tecnico.id,
+    justificacion: '   ',
+  });
+  assert.equal(asigSinJustificacion.status, 422);
+
+  const asigOk = await api('POST', `/solicitudes/${solId}/asignaciones`, tokenAdmin, {
+    tecnicoId: tecnico.id,
+    justificacion: 'Técnico especialista en climatización con disponibilidad inmediata',
+  });
+  assert.equal(asigOk.status, 201);
+
+  const historialAsig = await api('GET', `/solicitudes/${solId}/asignaciones`, tokenAdmin);
+  assert.equal(historialAsig.status, 200);
+  assert.equal(historialAsig.body.data.length, 1);
+
+  // 4. Avanzar solicitud: asignada -> en_proceso -> resuelta -> cerrada
+  await api('PATCH', `/solicitudes/${solId}/estado`, tokenAdmin, {
+    estado: 'en_proceso',
+    comentario: 'Iniciando revisión técnica',
+  });
+  await api('PATCH', `/solicitudes/${solId}/estado`, tokenAdmin, {
+    estado: 'resuelta',
+    resolucion: 'Se selló la tubería de drenaje y se niveló el compresor',
+    comentario: 'Trabajo técnico concluido',
+  });
+  const cerrada = await api('PATCH', `/solicitudes/${solId}/estado`, tokenAdmin, {
+    estado: 'cerrada',
+    comentario: 'Conformidad verificada',
+  });
+  assert.equal(cerrada.status, 200);
+
+  // 5. Reapertura autorizada: cliente recibe 403, administrador reabre con comentario -> 200 en_proceso
+  const reabrirCliente = await api('POST', `/solicitudes/${solId}/reabrir`, tokenCliente, {
+    comentario: 'Intento de cliente',
+  });
+  assert.equal(reabrirCliente.status, 403);
+
+  const reabrirAdmin = await api('POST', `/solicitudes/${solId}/reabrir`, tokenAdmin, {
+    comentario: 'Se reabre por goteo leve detectado en prueba de 24 horas',
+  });
+  assert.equal(reabrirAdmin.status, 200);
+  assert.equal(reabrirAdmin.body.data.estado.nombre, 'en_proceso');
+});
+
+test('Semana 2: GET /notificaciones y GET /dashboard/indicadores devuelven métricas reales', async () => {
+  const notifs = await api('GET', '/notificaciones', tokenCliente);
+  assert.equal(notifs.status, 200);
+  assert.ok(Array.isArray(notifs.body.data));
+
+  const dash = await api('GET', '/dashboard/indicadores', tokenAdmin);
+  assert.equal(dash.status, 200);
+  assert.ok(Array.isArray(dash.body.data.porEstado));
+  assert.ok(Array.isArray(dash.body.data.porPrioridad));
+  assert.ok(Array.isArray(dash.body.data.cargaPorTecnico));
+  assert.ok(dash.body.data.cumplimientoPlazos);
+});

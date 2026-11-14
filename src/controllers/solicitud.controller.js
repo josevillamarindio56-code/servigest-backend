@@ -1,8 +1,7 @@
 // Controlador: recibe la petición HTTP, llama al servicio y responde con formato { data, error }
+// (I2 - Joseph Chicaiza & I1 - José Villamar)
 const solicitudService = require('../services/solicitud.service');
 
-// Helper: obtiene el usuario autenticado desde el middleware JWT de José (req.usuario o req.user)
-// o desde cabeceras/body de prueba en entorno de desarrollo mientras se integra el login
 function obtenerContextoUsuario(req) {
   if (req.usuario) return req.usuario;
   if (req.user)    return req.user;
@@ -16,7 +15,6 @@ function obtenerContextoUsuario(req) {
 }
 
 const solicitudController = {
-
   // POST /api/solicitudes
   async crear(req, res, next) {
     try {
@@ -65,7 +63,7 @@ const solicitudController = {
   async cambiarEstado(req, res, next) {
     try {
       const usuario = obtenerContextoUsuario(req);
-      const { estadoNuevo, estado, estadoId, resolucion, comentario, nota } = req.body;
+      const { estadoNuevo, estado, estadoId, resolucion, comentario, nota, reabrir } = req.body;
       const estadoDestino = estadoNuevo || estado || estadoId;
 
       if (!estadoDestino) {
@@ -81,9 +79,21 @@ const solicitudController = {
           estadoNuevoNombre: estadoDestino,
           resolucion,
           comentario: comentario || nota,
+          reabrir: Boolean(reabrir),
         },
         usuario
       );
+      res.status(200).json({ data: solicitud, error: null });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  // POST /api/solicitudes/:id/reabrir — Reapertura autorizada de solicitudes cerradas (I1)
+  async reabrir(req, res, next) {
+    try {
+      const usuario = obtenerContextoUsuario(req);
+      const solicitud = await solicitudService.reabrir(req.params.id, req.body, usuario);
       res.status(200).json({ data: solicitud, error: null });
     } catch (err) {
       next(err);

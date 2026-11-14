@@ -31,6 +31,10 @@ const solicitudRepository = {
           where: { activa: true },
           include: { tecnico: { include: { usuario: { select: { id: true, nombre: true } } } } },
         },
+        adjuntos: {
+          orderBy: { subidoEn: 'desc' },
+          include: { subidoPor: { select: { id: true, nombre: true } } },
+        },
       },
     });
   },

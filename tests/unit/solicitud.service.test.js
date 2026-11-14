@@ -176,3 +176,27 @@ test('Regla 6: cumplimiento al cerrar depende de si se cerró a tiempo', () => {
   });
   assert.equal(tarde.cumplimientoPlazo, false);
 });
+
+// ─── Semana 2: Reapertura autorizada de solicitudes cerradas (I1 & I2) ────
+test('Semana 2 (Reapertura): coordinador o administrador puede reabrir una solicitud cerrada con comentario obligatorio', async () => {
+  solicitudActual = crearSolicitud('cerrada');
+  historialCreado.length = 0;
+
+  const r = await service.reabrir(1, { comentario: 'Falla recurrente reportada por el cliente' }, { id: 2, rol: 'coordinador' });
+  assert.ok(r);
+  assert.equal(historialCreado.length, 1);
+  assert.equal(historialCreado[0].estadoAnteriorId, ESTADOS.cerrada);
+  assert.equal(historialCreado[0].estadoNuevoId, ESTADOS.en_proceso);
+  assert.ok(historialCreado[0].comentario.includes('Reapertura autorizada'));
+});
+
+test('Semana 2 (Reapertura): rechaza con 422 si falta comentario obligatorio al reabrir', async () => {
+  solicitudActual = crearSolicitud('cerrada');
+  await rechazaCon(service.reabrir(1, { comentario: '   ' }, admin), 422);
+});
+
+test('Semana 2 (Reapertura): rechaza con 403 si un técnico o cliente intenta reabrir', async () => {
+  solicitudActual = crearSolicitud('cerrada');
+  await rechazaCon(service.reabrir(1, { comentario: 'Intento no autorizado' }, { id: 3, rol: 'tecnico' }), 403);
+  await rechazaCon(service.reabrir(1, { comentario: 'Intento no autorizado' }, { id: 4, rol: 'cliente' }), 403);
+});

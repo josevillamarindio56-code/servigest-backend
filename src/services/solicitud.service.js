@@ -1,7 +1,9 @@
-// Servicio: lógica de negocio para solicitudes (I2 - Joseph Chicaiza)
+// Servicio: lógica de negocio para solicitudes, plazos y reapertura autorizada
+// (I2 - Joseph Chicaiza & I1 - José Villamar)
 const prisma = require('../config/db');
 const solicitudRepository = require('../repositories/solicitud.repository');
 const historialRepository = require('../repositories/historial.repository');
+const notificacionService = require('./notificacion.service');
 const { crearError } = require('../middlewares/errorHandler');
 
 // ─── Tabla de transiciones válidas (por nombre de estado) ─────────────────
@@ -95,7 +97,6 @@ function calcularIndicadoresPlazo(solicitud) {
   const msRestantes = limite.getTime() - ahora.getTime();
   const horasRestantes = Number((msRestantes / (1000 * 60 * 60)).toFixed(2));
 
-  // Si ya está cerrada o resuelta, evaluamos si cumplió dentro del plazo
   if (esFinal) {
     const fechaCierre = solicitud.cerradaEn ? new Date(solicitud.cerradaEn) : new Date(solicitud.actualizadaEn || ahora);
     return {
@@ -107,7 +108,6 @@ function calcularIndicadoresPlazo(solicitud) {
   }
 
   const vencida = ahora > limite;
-  // Próxima a vencer: aún no vence, pero queda <= 20% del plazo total (o <= 4 horas)
   const plazoTotalMs = Math.max(limite.getTime() - creada.getTime(), 1);
   const porcentajeRestante = msRestantes / plazoTotalMs;
   const proximaAVencer = !vencida && (porcentajeRestante <= 0.2 || msRestantes <= 4 * 60 * 60 * 1000);
@@ -168,7 +168,6 @@ const solicitudService = {
       const prioridadObj  = await resolverPrioridad({ prioridadId, prioridad }, tx);
       const estadoInicial = await resolverEstado('registrada', tx);
 
-      // Verificar que existan categoría y sede
       const [categoriaExiste, sedeExiste] = await Promise.all([
         tx.categoriaServicio.findUnique({ where: { id: Number(categoriaId) } }),
         tx.sede.findUnique({ where: { id: Number(sedeId) } }),
@@ -200,15 +199,14 @@ const solicitudService = {
           fechaLimite,
         },
         include: {
-          cliente:   { select: { id: true, razonSocial: true } },
+          cliente:   { select: { id: true, razonSocial: true, usuarioId: true } },
           sede:      { select: { id: true, nombre: true } },
-          categoria: { select: { id: true, nombre: true } },
+          categoria: { select: { id: true, nombre: true, especialidadId: true } },
           prioridad: { select: { id: true, nombre: true, plazoHoras: true } },
           estado:    { select: { id: true, nombre: true, esFinal: true } },
         },
       });
 
-      // Regla 7: Toda transición genera auditoría con usuario, fecha y cambio
       await historialRepository.crear({
         solicitudId:      nueva.id,
         estadoAnteriorId: null,
@@ -220,6 +218,14 @@ const solicitudService = {
       return nueva;
     });
 
+    await notificacionService.notificarCambioSolicitud({
+      solicitudId: solicitudCreada.id,
+      codigo: solicitudCreada.codigo,
+      tipo: 'registro',
+      mensaje: `Nueva solicitud registrada (${solicitudCreada.categoria?.nombre || 'Servicio técnico'})`,
+      destinatariosIds: [creadaPorIdFinal, solicitudCreada.cliente?.usuarioId],
+    });
+
     return enriquecerSolicitud(solicitudCreada);
   },
 
@@ -228,12 +234,10 @@ const solicitudService = {
     const solicitud = await solicitudRepository.buscarPorId(id);
     if (!solicitud) throw crearError(404, 'Solicitud no encontrada');
 
-    // Regla 3: Un cliente solo puede consultar sus propios registros (devolver 404 según contrato)
     if (usuario?.rol === 'cliente' && solicitud.clienteId !== Number(usuario.clienteId)) {
       throw crearError(404, 'Solicitud no encontrada');
     }
 
-    // Visibilidad técnico: solo ve las asignadas a su cargo (devolver 404 según contrato)
     if (usuario?.rol === 'tecnico') {
       const asignada = solicitud.asignaciones.some(
         (a) => a.activa && (a.tecnicoId === Number(usuario.tecnicoId) || a.tecnico?.usuarioId === Number(usuario.id))
@@ -244,21 +248,23 @@ const solicitudService = {
     return enriquecerSolicitud(solicitud);
   },
 
-  // ── GET /api/solicitudes — Listado paginado y filtrado
+  // ── GET /api/solicitudes — Listado paginado y filtrado (incluye q y tecnicoId)
   async listar(query, usuario) {
     const {
-      page = 1,
-      limit = 20,
+      page = query.pagina || 1,
+      limit = query.limite || 20,
       estado,
       estadoId,
       prioridad,
       prioridadId,
       categoriaId,
       clienteId,
-      fechaDesde,
-      fechaHasta,
+      tecnicoId,
+      fechaDesde = query.desde,
+      fechaHasta = query.hasta,
       vencidas,
       porVencer,
+      q,
     } = query;
 
     const where = {};
@@ -278,20 +284,32 @@ const solicitudService = {
     if (categoriaId) where.categoriaId = Number(categoriaId);
     if (clienteId)   where.clienteId   = Number(clienteId);
 
-    // Filtro por rango de fechas de creación
+    if (tecnicoId) {
+      where.asignaciones = {
+        some: { activa: true, tecnicoId: Number(tecnicoId) },
+      };
+    }
+
+    if (q && String(q).trim()) {
+      const texto = String(q).trim();
+      where.OR = [
+        { codigo: { contains: texto, mode: 'insensitive' } },
+        { descripcion: { contains: texto, mode: 'insensitive' } },
+        { equipoAfectado: { contains: texto, mode: 'insensitive' } },
+      ];
+    }
+
     if (fechaDesde || fechaHasta) {
       where.creadaEn = {};
       if (fechaDesde) where.creadaEn.gte = new Date(fechaDesde);
       if (fechaHasta) where.creadaEn.lte = new Date(fechaHasta);
     }
 
-    // Filtro de vencidas
     if (vencidas === 'true') {
       where.fechaLimite = { lt: new Date() };
       where.estado = { ...(where.estado || {}), esFinal: false };
     }
 
-    // Filtro de próximas a vencer (en las próximas 4 horas y no finalizadas)
     if (porVencer === 'true') {
       const ahora  = new Date();
       const limite = new Date(ahora.getTime() + 4 * 60 * 60 * 1000);
@@ -299,7 +317,6 @@ const solicitudService = {
       where.estado = { ...(where.estado || {}), esFinal: false };
     }
 
-    // Visibilidad por rol en el listado
     if (usuario?.rol === 'cliente') {
       where.clienteId = Number(usuario.clienteId);
     } else if (usuario?.rol === 'tecnico') {
@@ -326,11 +343,10 @@ const solicitudService = {
   },
 
   // ── PATCH /api/solicitudes/:id/estado — Cambiar estado con reglas de negocio
-  async cambiarEstado(id, { estadoNuevoNombre, resolucion, comentario }, usuario) {
+  async cambiarEstado(id, { estadoNuevoNombre, resolucion, comentario, reabrir }, usuario) {
     const solicitud = await solicitudRepository.buscarPorId(id);
     if (!solicitud) throw crearError(404, 'Solicitud no encontrada');
 
-    // Regla 3: Cliente no puede modificar estados ni ver solicitudes ajenas
     if (usuario?.rol === 'cliente') {
       if (solicitud.clienteId !== Number(usuario.clienteId)) {
         throw crearError(404, 'Solicitud no encontrada');
@@ -338,7 +354,6 @@ const solicitudService = {
       throw crearError(403, 'El rol cliente no está autorizado para cambiar el estado de la solicitud');
     }
 
-    // Regla 2: Un técnico solo podrá modificar las solicitudes autorizadas y asignadas a su cargo
     if (usuario?.rol === 'tecnico') {
       const asignada = solicitud.asignaciones.some(
         (a) => a.activa && (a.tecnicoId === Number(usuario.tecnicoId) || a.tecnico?.usuarioId === Number(usuario.id))
@@ -352,12 +367,16 @@ const solicitudService = {
     const estadoDestinoObj   = await resolverEstado(estadoNuevoNombre);
     const destinoNombre      = estadoDestinoObj.nombre;
 
+    // Si es una solicitud cerrada y se solicita reapertura explícita
+    if (estadoActualNombre === 'cerrada' && reabrir === true && destinoNombre === 'en_proceso') {
+      return await this.reabrir(id, { comentario }, usuario);
+    }
+
     // Regla 4: Una solicitud cerrada no podrá retroceder sin reapertura autorizada y auditada
     if (estadoActualNombre === 'cerrada') {
       throw crearError(409, 'Una solicitud cerrada no puede cambiar de estado sin reapertura autorizada');
     }
 
-    // Verificar tabla de transiciones válidas → 409 Conflict si no es válida
     const permitidos = TRANSICIONES_VALIDAS[estadoActualNombre] || [];
     if (!permitidos.includes(destinoNombre)) {
       throw crearError(
@@ -374,7 +393,6 @@ const solicitudService = {
 
     const usuarioAccionId = Number(usuario?.id || solicitud.creadaPorId);
 
-    // Regla 7 y 8: Actualizar estado y generar auditoría en una misma transacción
     const actualizada = await prisma.$transaction(async (tx) => {
       const sol = await tx.solicitud.update({
         where: { id: Number(id) },
@@ -403,16 +421,103 @@ const solicitudService = {
       return sol;
     });
 
+    const tipoNotif =
+      destinoNombre === 'cerrada'
+        ? 'cierre'
+        : destinoNombre === 'pendiente_informacion'
+        ? 'solicitud_informacion'
+        : 'cambio_estado';
+
+    const tecnicoUsuarioId = solicitud.asignaciones?.[0]?.tecnico?.usuario?.id;
+    await notificacionService.notificarCambioSolicitud({
+      solicitudId: Number(id),
+      codigo: solicitud.codigo,
+      tipo: tipoNotif,
+      mensaje: `Estado actualizado a "${destinoNombre}": ${comentario?.trim() || 'Sin observaciones adicionales'}`,
+      destinatariosIds: [solicitud.creadaPorId, tecnicoUsuarioId, usuarioAccionId],
+    });
+
     return enriquecerSolicitud(actualizada);
+  },
+
+  // ── POST /api/solicitudes/:id/reabrir — Reapertura autorizada (I1 - José Villamar)
+  async reabrir(id, { comentario, motivo } = {}, usuario) {
+    const solicitud = await solicitudRepository.buscarPorId(id);
+    if (!solicitud) throw crearError(404, 'Solicitud no encontrada', 'NO_ENCONTRADO');
+
+    const rol = String(usuario?.rol || '').toLowerCase();
+    if (!['administrador', 'coordinador'].includes(rol)) {
+      throw crearError(
+        403,
+        'Solo el coordinador o administrador está autorizado para reabrir una solicitud cerrada',
+        'SIN_PERMISO'
+      );
+    }
+
+    if (solicitud.estado?.nombre !== 'cerrada') {
+      throw crearError(
+        409,
+        `Solo se pueden reabrir solicitudes en estado "cerrada" (estado actual: "${solicitud.estado?.nombre}")`,
+        'TRANSICION_INVALIDA'
+      );
+    }
+
+    const textoComentario = String(comentario || motivo || '').trim();
+    if (!textoComentario) {
+      throw crearError(
+        422,
+        'El comentario de justificación es obligatorio para la reapertura autorizada',
+        'COMENTARIO_REQUERIDO'
+      );
+    }
+
+    const estadoEnProceso = await resolverEstado('en_proceso');
+    const usuarioAccionId = Number(usuario?.id || solicitud.creadaPorId);
+
+    const reabierta = await prisma.$transaction(async (tx) => {
+      const sol = await tx.solicitud.update({
+        where: { id: Number(id) },
+        data: {
+          estadoId: estadoEnProceso.id,
+          cerradaEn: null,
+        },
+        include: {
+          cliente:   { select: { id: true, razonSocial: true } },
+          sede:      { select: { id: true, nombre: true } },
+          categoria: { select: { id: true, nombre: true } },
+          prioridad: { select: { id: true, nombre: true, plazoHoras: true } },
+          estado:    { select: { id: true, nombre: true, esFinal: true } },
+        },
+      });
+
+      await historialRepository.crear({
+        solicitudId:      Number(id),
+        estadoAnteriorId: solicitud.estadoId,
+        estadoNuevoId:    estadoEnProceso.id,
+        usuarioId:        usuarioAccionId,
+        comentario:       `Reapertura autorizada (${rol}): ${textoComentario}`,
+      }, tx);
+
+      return sol;
+    });
+
+    const tecnicoUsuarioId = solicitud.asignaciones?.[0]?.tecnico?.usuario?.id;
+    await notificacionService.notificarCambioSolicitud({
+      solicitudId: Number(id),
+      codigo: solicitud.codigo,
+      tipo: 'cambio_estado',
+      mensaje: `Solicitud reabierta a "en_proceso". Motivo: ${textoComentario}`,
+      destinatariosIds: [solicitud.creadaPorId, tecnicoUsuarioId, usuarioAccionId],
+    });
+
+    return enriquecerSolicitud(reabierta);
   },
 
   // ── GET /api/solicitudes/:id/historial — Consultar auditoría inalterable
   async obtenerHistorial(id, usuario) {
-    // Reutiliza la validación de existencia y visibilidad por rol
     await this.obtenerPorId(id, usuario);
     return await historialRepository.obtenerPorSolicitud(id);
   },
 };
 
 module.exports = solicitudService;
-// Modulo de solicitudes verificado por Joseph Chicaiza (I2)
