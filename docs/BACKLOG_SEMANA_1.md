@@ -51,3 +51,4 @@ Estados: [ ] por hacer, [~] en curso, [x] hecho
 - [x] Demo: login por roles, CRUD de catálogos, listado de solicitudes
 - [ ] Revisión con el docente
 - [ ] Ajustar backlog de la semana 2
+
