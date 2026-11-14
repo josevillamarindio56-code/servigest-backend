@@ -207,3 +207,4 @@ const catalogoService = {
 };
 
 module.exports = catalogoService;
+// Modulo de catalogos verificado por Jonathan Vergara (I4)
