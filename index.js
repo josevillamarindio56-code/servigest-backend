@@ -14,6 +14,9 @@ const catalogosRoutes = require('./src/routes/catalogos.routes');
 const clientesRoutes = require('./src/routes/clientes.routes');
 const tecnicosRoutes = require('./src/routes/tecnicos.routes');
 const solicitudesRoutes = require('./src/routes/solicitudes.routes');
+const adjuntosRoutes = require('./src/routes/adjuntos.routes');
+const notificacionesRoutes = require('./src/routes/notificaciones.routes');
+const dashboardRoutes = require('./src/routes/dashboard.routes');
 const openapi = require('./src/docs/openapi');
 
 const app = express();
@@ -41,6 +44,9 @@ app.use('/api', catalogosRoutes);
 app.use('/api', clientesRoutes);
 app.use('/api', tecnicosRoutes);
 app.use('/api/solicitudes', solicitudesRoutes);
+app.use('/api', adjuntosRoutes);
+app.use('/api/notificaciones', notificacionesRoutes);
+app.use('/api/dashboard', dashboardRoutes);
 
 // Ruta base — redirige a /api/salud
 app.get('/', (req, res) => {
@@ -65,10 +71,10 @@ app.use(errorHandler);
 // ─── Iniciar servidor (solo si se ejecuta directamente, no al importarlo en pruebas) ──
 if (require.main === module) {
   app.listen(PORT, () => {
-    console.log(`✅ ServiGest Backend corriendo en http://localhost:${PORT}`);
-    console.log(`📡 Entorno: ${process.env.NODE_ENV || 'development'}`);
-    console.log(`🔗 Health check: http://localhost:${PORT}/api/salud`);
-    console.log(`📖 Swagger: http://localhost:${PORT}/api/docs`);
+    console.log(`[OK] ServiGest Backend corriendo en http://localhost:${PORT}`);
+    console.log(`[INFO] Entorno: ${process.env.NODE_ENV || 'development'}`);
+    console.log(`[INFO] Health check: http://localhost:${PORT}/api/salud`);
+    console.log(`[INFO] Swagger: http://localhost:${PORT}/api/docs`);
   });
 }
 
