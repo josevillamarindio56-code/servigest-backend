@@ -25,7 +25,7 @@ async function generarCodigo(tx = prisma) {
 
   const ultima = await tx.solicitud.findFirst({
     where: { codigo: { startsWith: prefijo } },
-    orderBy: { id: 'desc' },
+    orderBy: { codigo: 'desc' },
     select: { codigo: true },
   });
 
@@ -41,7 +41,13 @@ async function generarCodigo(tx = prisma) {
     siguienteNumero = total + 1;
   }
 
-  return `${prefijo}${String(siguienteNumero).padStart(4, '0')}`;
+  let codigoCandidato = `${prefijo}${String(siguienteNumero).padStart(4, '0')}`;
+  while (await tx.solicitud.findUnique({ where: { codigo: codigoCandidato } })) {
+    siguienteNumero++;
+    codigoCandidato = `${prefijo}${String(siguienteNumero).padStart(4, '0')}`;
+  }
+
+  return codigoCandidato;
 }
 
 // ─── Helpers para buscar Estado y Prioridad en BD ─────────────────────────
