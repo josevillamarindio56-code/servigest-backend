@@ -6,6 +6,62 @@ const historialRepository = require('../repositories/historial.repository');
 const notificacionService = require('./notificacion.service');
 const { crearError } = require('../middlewares/errorHandler');
 
+const LIMITE_MAXIMO_PAGINACION = 100;
+
+function validarEnteroPositivo(valor, campo, predeterminado, maximo) {
+  if (valor === undefined) return predeterminado;
+  if (typeof valor !== 'string' && typeof valor !== 'number') {
+    throw crearError(400, `${campo} debe ser un entero positivo`, 'VALIDACION_FALLIDA');
+  }
+
+  const texto = String(valor).trim();
+  if (!/^\d+$/.test(texto)) {
+    throw crearError(400, `${campo} debe ser un entero positivo`, 'VALIDACION_FALLIDA');
+  }
+
+  const numero = Number(texto);
+  if (!Number.isSafeInteger(numero) || numero < 1) {
+    throw crearError(400, `${campo} debe ser un entero positivo`, 'VALIDACION_FALLIDA');
+  }
+  if (maximo !== undefined && numero > maximo) {
+    throw crearError(400, `${campo} no puede superar ${maximo}`, 'VALIDACION_FALLIDA');
+  }
+  return numero;
+}
+
+function validarFechaConsulta(valor, campo) {
+  if (valor === undefined || valor === null || valor === '') return undefined;
+  if (typeof valor !== 'string') {
+    throw crearError(400, `${campo} debe ser una fecha ISO 8601 válida`, 'VALIDACION_FALLIDA');
+  }
+
+  const esFecha = /^\d{4}-\d{2}-\d{2}$/.test(valor);
+  const esFechaHora = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(valor);
+  const fecha = new Date(valor);
+  const fechaValida = Number.isFinite(fecha.getTime());
+  const componentesFecha = valor.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  let fechaCalendarioValida = false;
+  if (componentesFecha) {
+    const [, anioTexto, mesTexto, diaTexto] = componentesFecha;
+    const anio = Number(anioTexto);
+    const mes = Number(mesTexto);
+    const dia = Number(diaTexto);
+    const bisiesto = anio % 4 === 0 && (anio % 100 !== 0 || anio % 400 === 0);
+    const diasPorMes = [31, bisiesto ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    fechaCalendarioValida = mes >= 1 && mes <= 12 && dia >= 1 && dia <= diasPorMes[mes - 1];
+  }
+
+  if ((!esFecha && !esFechaHora) || !fechaValida || !fechaCalendarioValida) {
+    throw crearError(400, `${campo} debe ser una fecha ISO 8601 válida`, 'VALIDACION_FALLIDA');
+  }
+  return fecha;
+}
+
+function validarIdFiltro(valor, campo) {
+  if (valor === undefined || valor === '') return undefined;
+  return validarEnteroPositivo(valor, campo);
+}
+
 // ─── Tabla de transiciones válidas (por nombre de estado) ─────────────────
 const TRANSICIONES_VALIDAS = {
   registrada:            ['aprobada', 'asignada', 'cancelada'],
@@ -273,26 +329,40 @@ const solicitudService = {
       q,
     } = query;
 
+    const pageValidada = validarEnteroPositivo(page, 'page');
+    const limitValidado = validarEnteroPositivo(limit, 'limit', undefined, LIMITE_MAXIMO_PAGINACION);
+    const estadoIdValidado = validarIdFiltro(estadoId, 'estadoId');
+    const prioridadIdValidado = validarIdFiltro(prioridadId, 'prioridadId');
+    const categoriaIdValidado = validarIdFiltro(categoriaId, 'categoriaId');
+    const clienteIdValidado = validarIdFiltro(clienteId, 'clienteId');
+    const tecnicoIdValidado = validarIdFiltro(tecnicoId, 'tecnicoId');
+    const fechaDesdeValidada = validarFechaConsulta(fechaDesde, 'desde');
+    const fechaHastaValidada = validarFechaConsulta(fechaHasta, 'hasta');
+
+    if (fechaDesdeValidada && fechaHastaValidada && fechaDesdeValidada > fechaHastaValidada) {
+      throw crearError(400, 'desde no puede ser posterior a hasta', 'VALIDACION_FALLIDA');
+    }
+
     const where = {};
 
-    if (estadoId) {
-      where.estadoId = Number(estadoId);
+    if (estadoIdValidado) {
+      where.estadoId = estadoIdValidado;
     } else if (estado) {
       where.estado = { nombre: String(estado).toLowerCase().trim() };
     }
 
-    if (prioridadId) {
-      where.prioridadId = Number(prioridadId);
+    if (prioridadIdValidado) {
+      where.prioridadId = prioridadIdValidado;
     } else if (prioridad) {
       where.prioridad = { nombre: String(prioridad).toLowerCase().trim() };
     }
 
-    if (categoriaId) where.categoriaId = Number(categoriaId);
-    if (clienteId)   where.clienteId   = Number(clienteId);
+    if (categoriaIdValidado) where.categoriaId = categoriaIdValidado;
+    if (clienteIdValidado)   where.clienteId   = clienteIdValidado;
 
-    if (tecnicoId) {
+    if (tecnicoIdValidado) {
       where.asignaciones = {
-        some: { activa: true, tecnicoId: Number(tecnicoId) },
+        some: { activa: true, tecnicoId: tecnicoIdValidado },
       };
     }
 
@@ -305,10 +375,10 @@ const solicitudService = {
       ];
     }
 
-    if (fechaDesde || fechaHasta) {
+    if (fechaDesdeValidada || fechaHastaValidada) {
       where.creadaEn = {};
-      if (fechaDesde) where.creadaEn.gte = new Date(fechaDesde);
-      if (fechaHasta) where.creadaEn.lte = new Date(fechaHasta);
+      if (fechaDesdeValidada) where.creadaEn.gte = fechaDesdeValidada;
+      if (fechaHastaValidada) where.creadaEn.lte = fechaHastaValidada;
     }
 
     if (vencidas === 'true') {
@@ -338,8 +408,8 @@ const solicitudService = {
 
     const resultado = await solicitudRepository.listar({
       where,
-      page: Number(page),
-      limit: Number(limit),
+      page: pageValidada,
+      limit: limitValidado,
     });
 
     return {
@@ -400,13 +470,37 @@ const solicitudService = {
     const usuarioAccionId = Number(usuario?.id || solicitud.creadaPorId);
 
     const actualizada = await prisma.$transaction(async (tx) => {
-      const sol = await tx.solicitud.update({
-        where: { id: Number(id) },
+      // Compare-and-set: no aplicar una transición si otra petición ya cambió
+      // el estado leído y validado arriba.
+      const resultadoActualizacion = await tx.solicitud.updateMany({
+        where: {
+          id: Number(id),
+          estadoId: solicitud.estadoId,
+        },
         data: {
           estadoId: estadoDestinoObj.id,
           ...(resolucion?.trim() && { resolucion: resolucion.trim() }),
           ...(destinoNombre === 'cerrada' && { cerradaEn: new Date() }),
         },
+      });
+
+      if (resultadoActualizacion.count !== 1) {
+        const solicitudExistente = await tx.solicitud.findUnique({
+          where: { id: Number(id) },
+          select: { id: true },
+        });
+        if (!solicitudExistente) {
+          throw crearError(404, 'Solicitud no encontrada', 'NO_ENCONTRADO');
+        }
+        throw crearError(
+          409,
+          'La solicitud cambió de estado mientras se procesaba la actualización. Vuelve a consultar e intenta otra vez.',
+          'TRANSICION_INVALIDA'
+        );
+      }
+
+      const sol = await tx.solicitud.findUnique({
+        where: { id: Number(id) },
         include: {
           cliente:   { select: { id: true, razonSocial: true } },
           sede:      { select: { id: true, nombre: true } },
@@ -415,6 +509,8 @@ const solicitudService = {
           estado:    { select: { id: true, nombre: true, esFinal: true } },
         },
       });
+
+      if (!sol) throw crearError(404, 'Solicitud no encontrada', 'NO_ENCONTRADO');
 
       await historialRepository.crear({
         solicitudId:      id,
