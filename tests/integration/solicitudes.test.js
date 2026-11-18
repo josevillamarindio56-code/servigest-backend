@@ -7,6 +7,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const app = require('../../index.js');
 const prisma = require('../../src/config/db');
+const solicitudRepository = require('../../src/repositories/solicitud.repository');
 
 let server;
 let base;
@@ -163,6 +164,34 @@ test('PATCH flujo completo registrada → cerrada con historial completo', async
   assert.deepEqual(
     h.body.data.map((x) => x.estadoNuevo.nombre),
     ['registrada', 'aprobada', 'asignada', 'en_proceso', 'resuelta', 'cerrada']
+  );
+});
+
+test('PATCH: conflicto si el estado cambia después de leerlo y no agrega historial obsoleto', async () => {
+  const s = await crear();
+  const buscarOriginal = solicitudRepository.buscarPorId;
+  const lecturaObsoleta = await buscarOriginal(s.id);
+
+  assert.equal((await estado(s.id, 'aprobada')).status, 200);
+
+  solicitudRepository.buscarPorId = async (id) =>
+    Number(id) === Number(s.id) ? lecturaObsoleta : buscarOriginal(id);
+
+  let respuesta;
+  try {
+    respuesta = await estado(s.id, 'cancelada');
+  } finally {
+    solicitudRepository.buscarPorId = buscarOriginal;
+  }
+
+  assert.equal(respuesta.status, 409);
+  const actual = await buscarOriginal(s.id);
+  assert.equal(actual.estado.nombre, 'aprobada');
+
+  const historial = await api('GET', `/solicitudes/${s.id}/historial`, admin);
+  assert.deepEqual(
+    historial.body.data.map((h) => h.estadoNuevo.nombre),
+    ['registrada', 'aprobada']
   );
 });
 
