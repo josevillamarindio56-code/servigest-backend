@@ -17,6 +17,37 @@ let solicitudActual = null;
 let estadoConcurrenteAntesDeActualizar = null;
 const historialCreado = [];
 let listadoCapturado = null;
+let ultimaSolicitudCodigo = null;
+let totalSolicitudesFake = 0;
+const codigosExistentes = new Set();
+let prioridadFake = { id: 2, nombre: 'media', plazoHoras: 24 };
+let categoriaFake = { id: 3, nombre: 'Hardware', activa: true, especialidadId: 1 };
+let sedeFake = { id: 4, nombre: 'Matriz', clienteId: 1, activa: true };
+let transaccionActiva = false;
+let solicitudCreadaTx = null;
+let txActualizacionEstado = null;
+let txHistorialUltimo = null;
+let notificacionDuranteTransaccion = null;
+
+function restablecerDatosDePrueba() {
+  solicitudActual = null;
+  estadoConcurrenteAntesDeActualizar = null;
+  historialCreado.length = 0;
+  listadoCapturado = null;
+  ultimaSolicitudCodigo = null;
+  totalSolicitudesFake = 0;
+  codigosExistentes.clear();
+  prioridadFake = { id: 2, nombre: 'media', plazoHoras: 24 };
+  categoriaFake = { id: 3, nombre: 'Hardware', activa: true, especialidadId: 1 };
+  sedeFake = { id: 4, nombre: 'Matriz', clienteId: 1, activa: true };
+  transaccionActiva = false;
+  solicitudCreadaTx = null;
+  txActualizacionEstado = null;
+  txHistorialUltimo = null;
+  notificacionDuranteTransaccion = null;
+}
+
+test.beforeEach(restablecerDatosDePrueba);
 
 const nombreEstadoPorId = (id) => Object.keys(ESTADOS).find((nombre) => ESTADOS[nombre] === id);
 const estadoPorId = (id) => {
@@ -69,6 +100,46 @@ const prismaFalso = {
 };
 
 const repoSolicitudFalso = {
+  enTransaccion: async (fn) => {
+    const tx = { id: Symbol('tx') };
+    transaccionActiva = true;
+    try { return await fn(tx); }
+    finally { transaccionActiva = false; }
+  },
+  buscarUltimoCodigo: async () => ultimaSolicitudCodigo,
+  contarTotal: async () => totalSolicitudesFake,
+  existeCodigo: async (codigo) => codigosExistentes.has(codigo),
+  buscarEstado: async (where) => {
+    if (where.id !== undefined) return estadoPorId(where.id);
+    return ESTADOS[where.nombre] ? estadoPorId(ESTADOS[where.nombre]) : null;
+  },
+  buscarPrioridad: async () => prioridadFake,
+  buscarCategoriaServicio: async (id) => categoriaFake?.id === Number(id) ? categoriaFake : null,
+  buscarSede: async (id) => sedeFake?.id === Number(id) ? sedeFake : null,
+  crearConRelacionesRegistro: async (data, tx) => {
+    solicitudCreadaTx = tx;
+    const nueva = {
+      id: 101,
+      ...data,
+      cliente: { id: data.clienteId, usuarioId: 20 },
+      sede: sedeFake,
+      categoria: categoriaFake,
+      prioridad: prioridadFake,
+      estado: estadoPorId(data.estadoId),
+      asignaciones: [],
+    };
+    solicitudActual = nueva;
+    codigosExistentes.add(data.codigo);
+    return nueva;
+  },
+  actualizarEstadoCondicional: async (id, estadoId, data, tx) => {
+    txActualizacionEstado = tx;
+    return prismaFalso.solicitud.updateMany({
+      where: { id: Number(id), estadoId: Number(estadoId) }, data,
+    });
+  },
+  buscarId: async (id) => solicitudActual?.id === Number(id) ? { id: solicitudActual.id } : null,
+  buscarParaRespuestaCambioEstado: async (id) => solicitudActual?.id === Number(id) ? solicitudActual : null,
   buscarPorId: async () => solicitudActual,
   listar: async (parametros) => {
     listadoCapturado = parametros;
@@ -76,8 +147,11 @@ const repoSolicitudFalso = {
   },
 };
 const repoHistorialFalso = {
-  crear: async (datos) => { historialCreado.push(datos); return datos; },
+  crear: async (datos, tx) => { historialCreado.push(datos); txHistorialUltimo = tx; return datos; },
   obtenerPorSolicitud: async () => [],
+};
+const notificacionFalsa = {
+  notificarCambioSolicitud: async () => { notificacionDuranteTransaccion = transaccionActiva; },
 };
 
 const inyectar = (ruta, exports) => {
@@ -86,6 +160,7 @@ const inyectar = (ruta, exports) => {
 inyectar('config/db.js', prismaFalso);
 inyectar('repositories/solicitud.repository.js', repoSolicitudFalso);
 inyectar('repositories/historial.repository.js', repoHistorialFalso);
+inyectar('services/notificacion.service.js', notificacionFalsa);
 
 const service = require(abs('services/solicitud.service.js'));
 
@@ -106,6 +181,34 @@ const crearSolicitud = (estadoNombre, extra = {}) => ({
 const admin = { id: 1, rol: 'administrador' };
 const rechazaCon = (promesa, status) =>
   assert.rejects(promesa, (e) => { assert.equal(e.status, status, `se esperaba ${status} y fue ${e.status}: ${e.message}`); return true; });
+
+test('Creación: genera código sin colisiones y guarda solicitud e historial en la misma transacción', async () => {
+  const anio = new Date().getFullYear();
+  ultimaSolicitudCodigo = { codigo: `SOL-${anio}-0007` };
+  codigosExistentes.add(`SOL-${anio}-0008`);
+  codigosExistentes.add(`SOL-${anio}-0009`);
+
+  const creada = await service.crear({
+    categoriaId: 3,
+    prioridadId: 2,
+    sedeId: 4,
+    descripcion: '  No enciende  ',
+    equipoAfectado: '  Router  ',
+  }, { id: 20, rol: 'cliente', clienteId: 1 });
+
+  assert.equal(creada.codigo, `SOL-${anio}-0010`);
+  assert.equal(creada.descripcion, 'No enciende');
+  assert.equal(creada.equipoAfectado, 'Router');
+  assert.equal(creada.estado.nombre, 'registrada');
+  assert.ok(creada.fechaLimite instanceof Date);
+  assert.equal(historialCreado.length, 1);
+  assert.equal(historialCreado[0].solicitudId, creada.id);
+  assert.equal(historialCreado[0].estadoAnteriorId, null);
+  assert.equal(historialCreado[0].estadoNuevoId, ESTADOS.registrada);
+  assert.ok(solicitudCreadaTx);
+  assert.equal(txHistorialUltimo, solicitudCreadaTx);
+  assert.equal(notificacionDuranteTransaccion, false);
+});
 
 // ─── Validación de consultas y paginación ─────────────────────────────────
 test('Listado: conserva los valores por defecto y valida page/limit positivos', async () => {
@@ -294,12 +397,12 @@ test('Regla 1: no se puede cerrar sin resolución documentada (422)', async () =
 
 test('Regla 1: se puede cerrar cuando hay resolución y se registra historial', async () => {
   solicitudActual = crearSolicitud('resuelta');
-  historialCreado.length = 0;
   const r = await service.cambiarEstado(1, { estadoNuevoNombre: 'cerrada', resolucion: 'Se reemplazó el equipo' }, admin);
   assert.ok(r);
   assert.equal(historialCreado.length, 1);
   assert.equal(historialCreado[0].estadoAnteriorId, ESTADOS.resuelta);
   assert.equal(historialCreado[0].estadoNuevoId, ESTADOS.cerrada);
+  assert.equal(txHistorialUltimo, txActualizacionEstado);
 });
 
 // ─── Regla 2: el técnico solo modifica solicitudes asignadas a él ─────────
@@ -346,7 +449,6 @@ test('Regla 4: una transición inválida se rechaza (409)', async () => {
 test('Regla 8: rechaza la transición si el estado cambió concurrentemente y no agrega historial obsoleto', async () => {
   solicitudActual = crearSolicitud('registrada');
   estadoConcurrenteAntesDeActualizar = 'aprobada';
-  historialCreado.length = 0;
 
   await rechazaCon(service.cambiarEstado(1, { estadoNuevoNombre: 'cancelada' }, admin), 409);
 
@@ -412,7 +514,6 @@ test('Regla 6: cumplimiento al cerrar depende de si se cerró a tiempo', () => {
 // ─── Semana 2: Reapertura autorizada de solicitudes cerradas (I1 & I2) ────
 test('Semana 2 (Reapertura): coordinador o administrador puede reabrir una solicitud cerrada con comentario obligatorio', async () => {
   solicitudActual = crearSolicitud('cerrada');
-  historialCreado.length = 0;
 
   const r = await service.reabrir(1, { comentario: 'Falla recurrente reportada por el cliente' }, { id: 2, rol: 'coordinador' });
   assert.ok(r);

@@ -3,6 +3,87 @@ const prisma = require('../config/db');
 
 const solicitudRepository = {
 
+  // Ejecuta el callback dentro de una transacción Prisma.
+  async enTransaccion(callback) {
+    return prisma.$transaction(callback);
+  },
+
+  // Busca el último código de solicitud con el prefijo indicado.
+  async buscarUltimoCodigo(prefijo, tx = prisma) {
+    return tx.solicitud.findFirst({
+      where: { codigo: { startsWith: prefijo } },
+      orderBy: { codigo: 'desc' },
+      select: { codigo: true },
+    });
+  },
+
+  async existeCodigo(codigo, tx = prisma) {
+    const solicitud = await tx.solicitud.findUnique({
+      where: { codigo },
+      select: { id: true },
+    });
+    return Boolean(solicitud);
+  },
+
+  async buscarEstado(where, tx = prisma) {
+    return tx.estado.findUnique({ where });
+  },
+
+  async buscarPrioridad(where, tx = prisma) {
+    return tx.prioridad.findUnique({ where });
+  },
+
+  async buscarCategoriaServicio(id, tx = prisma) {
+    return tx.categoriaServicio.findUnique({ where: { id: Number(id) } });
+  },
+
+  async buscarSede(id, tx = prisma) {
+    return tx.sede.findUnique({ where: { id: Number(id) } });
+  },
+
+  // Crea una solicitud y carga las relaciones que devuelve el POST.
+  async crearConRelacionesRegistro(data, tx = prisma) {
+    return tx.solicitud.create({
+      data,
+      include: {
+        cliente:   { select: { id: true, razonSocial: true, usuarioId: true } },
+        sede:      { select: { id: true, nombre: true } },
+        categoria: { select: { id: true, nombre: true, especialidadId: true } },
+        prioridad: { select: { id: true, nombre: true, plazoHoras: true } },
+        estado:    { select: { id: true, nombre: true, esFinal: true } },
+      },
+    });
+  },
+
+  // Actualiza solo si la solicitud conserva el estado que se leyó antes.
+  async actualizarEstadoCondicional(id, estadoId, data, tx = prisma) {
+    return tx.solicitud.updateMany({
+      where: { id: Number(id), estadoId: Number(estadoId) },
+      data,
+    });
+  },
+
+  async buscarId(id, tx = prisma) {
+    return tx.solicitud.findUnique({
+      where: { id: Number(id) },
+      select: { id: true },
+    });
+  },
+
+  // Busca la solicitud actualizada con las relaciones de la respuesta.
+  async buscarParaRespuestaCambioEstado(id, tx = prisma) {
+    return tx.solicitud.findUnique({
+      where: { id: Number(id) },
+      include: {
+        cliente:   { select: { id: true, razonSocial: true } },
+        sede:      { select: { id: true, nombre: true } },
+        categoria: { select: { id: true, nombre: true } },
+        prioridad: { select: { id: true, nombre: true, plazoHoras: true } },
+        estado:    { select: { id: true, nombre: true, esFinal: true } },
+      },
+    });
+  },
+
   // Crear una nueva solicitud
   async crear(data) {
     return await prisma.solicitud.create({ data });
@@ -71,8 +152,8 @@ const solicitudRepository = {
   },
 
   // Contar total de solicitudes (para generar el código único)
-  async contarTotal() {
-    return await prisma.solicitud.count();
+  async contarTotal(tx = prisma) {
+    return await tx.solicitud.count();
   },
 
   // Actualizar solicitud
