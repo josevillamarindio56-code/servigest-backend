@@ -24,6 +24,8 @@ let prioridadFake = { id: 2, nombre: 'media', plazoHoras: 24 };
 let categoriaFake = { id: 3, nombre: 'Hardware', activa: true, especialidadId: 1 };
 let sedeFake = { id: 4, nombre: 'Matriz', clienteId: 1, activa: true };
 let transaccionActiva = false;
+let transaccionesIniciadas = 0;
+let actualizacionesCondicionales = 0;
 let solicitudCreadaTx = null;
 let txActualizacionEstado = null;
 let txHistorialUltimo = null;
@@ -41,6 +43,8 @@ function restablecerDatosDePrueba() {
   categoriaFake = { id: 3, nombre: 'Hardware', activa: true, especialidadId: 1 };
   sedeFake = { id: 4, nombre: 'Matriz', clienteId: 1, activa: true };
   transaccionActiva = false;
+  transaccionesIniciadas = 0;
+  actualizacionesCondicionales = 0;
   solicitudCreadaTx = null;
   txActualizacionEstado = null;
   txHistorialUltimo = null;
@@ -102,6 +106,7 @@ const prismaFalso = {
 const repoSolicitudFalso = {
   enTransaccion: async (fn) => {
     const tx = { id: Symbol('tx') };
+    transaccionesIniciadas++;
     transaccionActiva = true;
     try { return await fn(tx); }
     finally { transaccionActiva = false; }
@@ -133,6 +138,7 @@ const repoSolicitudFalso = {
     return nueva;
   },
   actualizarEstadoCondicional: async (id, estadoId, data, tx) => {
+    actualizacionesCondicionales++;
     txActualizacionEstado = tx;
     return prismaFalso.solicitud.updateMany({
       where: { id: Number(id), estadoId: Number(estadoId) }, data,
@@ -208,6 +214,41 @@ test('Creación: genera código sin colisiones y guarda solicitud e historial en
   assert.ok(solicitudCreadaTx);
   assert.equal(txHistorialUltimo, solicitudCreadaTx);
   assert.equal(notificacionDuranteTransaccion, false);
+});
+
+const datosNuevaSolicitud = (clienteId) => ({
+  categoriaId: 3,
+  prioridadId: 2,
+  sedeId: 4,
+  descripcion: 'No enciende',
+  clienteId,
+});
+
+test('Creación: rechaza al técnico antes de iniciar la transacción y no registra historial', async () => {
+  await rechazaCon(service.crear(datosNuevaSolicitud(1), { id: 30, rol: 'tecnico', tecnicoId: 1 }), 403);
+  assert.equal(transaccionesIniciadas, 0);
+  assert.equal(historialCreado.length, 0);
+});
+
+test('Creación: el cliente registra únicamente para el cliente asociado a su usuario', async () => {
+  const propia = await service.crear(datosNuevaSolicitud(1), { id: 20, rol: 'cliente', clienteId: 1 });
+  assert.equal(propia.clienteId, 1);
+  assert.equal(historialCreado.length, 1);
+
+  restablecerDatosDePrueba();
+  await rechazaCon(service.crear(datosNuevaSolicitud(2), { id: 20, rol: 'cliente', clienteId: 1 }), 403);
+  assert.equal(transaccionesIniciadas, 0);
+  assert.equal(historialCreado.length, 0);
+});
+
+test('Creación: administrador y coordinador pueden registrar para el cliente indicado', async () => {
+  for (const rol of ['administrador', 'coordinador']) {
+    restablecerDatosDePrueba();
+    sedeFake = { ...sedeFake, clienteId: 2 };
+    const creada = await service.crear(datosNuevaSolicitud(2), { id: 30, rol });
+    assert.equal(creada.clienteId, 2, `rol ${rol}`);
+    assert.equal(historialCreado.length, 1, `rol ${rol}`);
+  }
 });
 
 // ─── Validación de consultas y paginación ─────────────────────────────────
@@ -411,6 +452,9 @@ test('Regla 2: un técnico no asignado no puede modificar la solicitud (403)', a
     asignaciones: [{ activa: true, tecnicoId: 99, tecnico: { usuarioId: 50 } }],
   });
   await rechazaCon(service.cambiarEstado(1, { estadoNuevoNombre: 'en_proceso' }, { id: 4, rol: 'tecnico', tecnicoId: 1 }), 403);
+  assert.equal(actualizacionesCondicionales, 0);
+  assert.equal(historialCreado.length, 0);
+  assert.equal(transaccionesIniciadas, 0);
 });
 
 test('Regla 2: el técnico asignado sí puede modificarla', async () => {
@@ -419,6 +463,67 @@ test('Regla 2: el técnico asignado sí puede modificarla', async () => {
   });
   const r = await service.cambiarEstado(1, { estadoNuevoNombre: 'en_proceso' }, { id: 4, rol: 'tecnico', tecnicoId: 1 });
   assert.ok(r);
+});
+
+test('Autorización: aplica la matriz completa de roles a todas las transiciones', async () => {
+  const transiciones = [
+    ['registrada', 'aprobada'],
+    ['registrada', 'asignada'],
+    ['registrada', 'cancelada'],
+    ['aprobada', 'asignada'],
+    ['aprobada', 'cancelada'],
+    ['asignada', 'en_proceso'],
+    ['asignada', 'pendiente_informacion'],
+    ['asignada', 'cancelada'],
+    ['en_proceso', 'pendiente_informacion'],
+    ['en_proceso', 'resuelta'],
+    ['en_proceso', 'cancelada'],
+    ['pendiente_informacion', 'en_proceso'],
+    ['pendiente_informacion', 'cancelada'],
+    ['resuelta', 'cerrada'],
+    ['resuelta', 'en_proceso'],
+  ];
+  const roles = ['administrador', 'coordinador', 'tecnico'];
+  const transicionesTecnico = new Set([
+    'asignada->en_proceso',
+    'asignada->pendiente_informacion',
+    'en_proceso->pendiente_informacion',
+    'en_proceso->resuelta',
+    'pendiente_informacion->en_proceso',
+  ]);
+
+  for (const [origen, destino] of transiciones) {
+    for (const rol of roles) {
+      restablecerDatosDePrueba();
+      solicitudActual = crearSolicitud(origen, {
+        asignaciones: [{ activa: true, tecnicoId: 1, tecnico: { usuarioId: 4 } }],
+      });
+      const permitido = rol !== 'tecnico' || transicionesTecnico.has(`${origen}->${destino}`);
+      const usuario = { id: rol === 'tecnico' ? 4 : 30, rol, tecnicoId: 1 };
+      const datos = {
+        estadoNuevoNombre: destino,
+        ...(destino === 'cerrada' ? { resolucion: 'Resolución documentada' } : {}),
+      };
+
+      if (permitido) {
+        await service.cambiarEstado(1, datos, usuario);
+        assert.equal(historialCreado.length, 1, `${rol}: ${origen} -> ${destino}`);
+        assert.equal(txHistorialUltimo, txActualizacionEstado);
+      } else {
+        await rechazaCon(service.cambiarEstado(1, datos, usuario), 403);
+        assert.equal(historialCreado.length, 0, `${rol}: ${origen} -> ${destino}`);
+        assert.equal(actualizacionesCondicionales, 0, `${rol}: ${origen} -> ${destino}`);
+      }
+    }
+  }
+});
+
+test('Autorización: rechaza roles desconocidos sin iniciar transacción ni registrar historial', async () => {
+  solicitudActual = crearSolicitud('registrada');
+  await rechazaCon(service.cambiarEstado(1, { estadoNuevoNombre: 'aprobada' }, { id: 8, rol: 'observador' }), 403);
+  assert.equal(transaccionesIniciadas, 0);
+  assert.equal(actualizacionesCondicionales, 0);
+  assert.equal(historialCreado.length, 0);
 });
 
 // ─── Regla 3: el cliente solo consulta sus propios registros ──────────────
@@ -437,6 +542,9 @@ test('Regla 3: el cliente sí ve su propia solicitud', async () => {
 test('Regla 3: un cliente no puede cambiar estados (403)', async () => {
   solicitudActual = crearSolicitud('registrada', { clienteId: 1 });
   await rechazaCon(service.cambiarEstado(1, { estadoNuevoNombre: 'aprobada' }, { id: 2, rol: 'cliente', clienteId: 1 }), 403);
+  assert.equal(actualizacionesCondicionales, 0);
+  assert.equal(historialCreado.length, 0);
+  assert.equal(transaccionesIniciadas, 0);
 });
 
 // ─── Regla 4: transiciones de estado válidas / cerrada no retrocede ───────
@@ -521,6 +629,21 @@ test('Semana 2 (Reapertura): coordinador o administrador puede reabrir una solic
   assert.equal(historialCreado[0].estadoAnteriorId, ESTADOS.cerrada);
   assert.equal(historialCreado[0].estadoNuevoId, ESTADOS.en_proceso);
   assert.ok(historialCreado[0].comentario.includes('Reapertura autorizada'));
+});
+
+test('Semana 2 (Reapertura): conserva la derivación desde el cambio de estado genérico', async () => {
+  solicitudActual = crearSolicitud('cerrada');
+  const reabierta = await service.cambiarEstado(
+    1,
+    { estadoNuevoNombre: 'en_proceso', reabrir: true, comentario: 'Atención adicional autorizada' },
+    { id: 2, rol: 'coordinador' }
+  );
+
+  assert.equal(reabierta.estado.nombre, 'en_proceso');
+  assert.equal(historialCreado.length, 1);
+  assert.equal(historialCreado[0].estadoAnteriorId, ESTADOS.cerrada);
+  assert.equal(historialCreado[0].estadoNuevoId, ESTADOS.en_proceso);
+  assert.ok(historialCreado[0].comentario.includes('Atención adicional autorizada'));
 });
 
 test('Semana 2 (Reapertura): rechaza con 422 si falta comentario obligatorio al reabrir', async () => {

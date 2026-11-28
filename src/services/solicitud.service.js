@@ -74,6 +74,13 @@ const TRANSICIONES_VALIDAS = {
   cancelada:             [],
 };
 
+// Transiciones permitidas para un técnico con asignación activa.
+const TRANSICIONES_TECNICO = {
+  asignada: ['en_proceso', 'pendiente_informacion'],
+  en_proceso: ['pendiente_informacion', 'resuelta'],
+  pendiente_informacion: ['en_proceso'],
+};
+
 // ─── Generar código único de solicitud (ej. SOL-2026-0001) ────────────────
 async function generarCodigo(tx) {
   const anio = new Date().getFullYear();
@@ -292,6 +299,11 @@ const solicitudService = {
 
   // ── POST /api/solicitudes — Crear solicitud + primer historial en transacción
   async crear(datos, usuario) {
+    const rol = String(usuario?.rol || '').toLowerCase();
+    if (!['administrador', 'coordinador', 'cliente'].includes(rol)) {
+      throw crearError(403, 'No tienes permiso para registrar solicitudes', 'SIN_PERMISO');
+    }
+
     const {
       categoriaId,
       prioridadId,
@@ -311,7 +323,18 @@ const solicitudService = {
       throw crearError(422, 'prioridadId (o prioridad) es obligatorio');
     }
 
-    const clienteIdFinal = Number(usuario?.clienteId || clienteIdBody);
+    let clienteIdFinal;
+    if (rol === 'cliente') {
+      clienteIdFinal = Number(usuario?.clienteId);
+      if (!clienteIdFinal) {
+        throw crearError(403, 'El usuario cliente no tiene un cliente asociado', 'SIN_PERMISO');
+      }
+      if (clienteIdBody !== undefined && Number(clienteIdBody) !== clienteIdFinal) {
+        throw crearError(403, 'No puedes registrar solicitudes para otro cliente', 'SIN_PERMISO');
+      }
+    } else {
+      clienteIdFinal = Number(clienteIdBody);
+    }
     if (!clienteIdFinal) {
       throw crearError(422, 'clienteId es obligatorio para registrar la solicitud');
     }
@@ -425,7 +448,8 @@ const solicitudService = {
       throw crearError(403, 'El rol cliente no está autorizado para cambiar el estado de la solicitud');
     }
 
-    if (usuario?.rol === 'tecnico') {
+    const rol = String(usuario?.rol || '').toLowerCase();
+    if (rol === 'tecnico') {
       const asignada = solicitud.asignaciones.some(
         (a) => a.activa && (a.tecnicoId === Number(usuario.tecnicoId) || a.tecnico?.usuarioId === Number(usuario.id))
       );
@@ -454,6 +478,16 @@ const solicitudService = {
         409,
         `Transición de estado inválida: no se puede pasar de "${estadoActualNombre}" a "${destinoNombre}"`
       );
+    }
+
+    const permitidasPorRol =
+      rol === 'tecnico'
+        ? TRANSICIONES_TECNICO[estadoActualNombre] || []
+        : ['administrador', 'coordinador'].includes(rol)
+          ? permitidos
+          : [];
+    if (!permitidasPorRol.includes(destinoNombre)) {
+      throw crearError(403, 'Tu rol no está autorizado para realizar esta transición', 'SIN_PERMISO');
     }
 
     // Regla 1: No cerrar solicitudes sin resolución documentada → 422 Unprocessable Entity
