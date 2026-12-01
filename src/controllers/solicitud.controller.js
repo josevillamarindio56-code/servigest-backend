@@ -99,6 +99,61 @@ const solicitudController = {
       next(err);
     }
   },
+
+  // POST /api/solicitudes/:id/autorizar-continuidad
+  async autorizarContinuidad(req, res, next) {
+    try {
+      const usuario = obtenerContextoUsuario(req);
+      const solicitud = await solicitudService.autorizarContinuidad(req.params.id, req.body, usuario);
+      res.status(200).json({ data: solicitud, error: null });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  // POST /api/solicitudes/:id/peticiones-reapertura
+  async crearPeticionReapertura(req, res, next) {
+    try {
+      const usuario = obtenerContextoUsuario(req);
+      const peticion = await solicitudService.solicitarReaperturaCliente(req.params.id, req.body, usuario);
+      res.status(201).json({ data: peticion, error: null });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  // GET /api/solicitudes/:id/peticiones-reapertura
+  async listarPeticionesPorSolicitud(req, res, next) {
+    try {
+      const usuario = obtenerContextoUsuario(req);
+      const peticiones = await solicitudService.listarPeticionesPorSolicitud(req.params.id, usuario);
+      res.status(200).json({ data: peticiones, error: null });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  // GET /api/reaperturas/peticiones
+  async listarPeticionesGeneral(req, res, next) {
+    try {
+      const usuario = obtenerContextoUsuario(req);
+      const peticiones = await solicitudService.listarPeticionesReapertura(req.query, usuario);
+      res.status(200).json({ data: peticiones, error: null });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  // PATCH /api/reaperturas/peticiones/:peticionId/evaluar
+  async evaluarPeticion(req, res, next) {
+    try {
+      const usuario = obtenerContextoUsuario(req);
+      const peticion = await solicitudService.evaluarPeticionReapertura(req.params.peticionId, req.body, usuario);
+      res.status(200).json({ data: peticion, error: null });
+    } catch (err) {
+      next(err);
+    }
+  },
 };
 
 module.exports = solicitudController;

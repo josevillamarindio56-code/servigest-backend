@@ -355,6 +355,56 @@ module.exports = {
         },
       },
     },
+    '/api/solicitudes/{id}/autorizar-continuidad': {
+      post: {
+        tags: ['Asignaciones y Reapertura'],
+        summary: 'Autorizar continuidad operativa de una solicitud vencida por SLA',
+        description: 'Exclusivo de `administrador` o `coordinador`. Desbloquea acciones operativas tras incumplimiento SLA registrando justificación obligatoria en auditoría.',
+        parameters: [idParam],
+        responses: {
+          200: { description: 'Continuidad autorizada y auditada' },
+          403: respuestaError('Rol sin permiso', 'Solo Administrador o Coordinador puede autorizar continuidad'),
+          422: respuestaError('Justificación faltante', 'La justificación es obligatoria'),
+        },
+      },
+    },
+    '/api/solicitudes/{id}/peticiones-reapertura': {
+      post: {
+        tags: ['Asignaciones y Reapertura'],
+        summary: 'Enviar petición formal de reapertura (Cliente)',
+        description: 'El Cliente registra motivo y descripción obligatorios sin modificar directamente el estado de la solicitud.',
+        parameters: [idParam],
+        responses: {
+          201: { description: 'Petición creada en estado pendiente' },
+          403: respuestaError('Rol sin permiso', 'Exclusivo del rol Cliente'),
+          422: respuestaError('Datos faltantes', 'Motivo y descripción son obligatorios'),
+        },
+      },
+      get: {
+        tags: ['Asignaciones y Reapertura'],
+        summary: 'Listar peticiones de reapertura de una solicitud',
+        parameters: [idParam],
+        responses: { 200: { description: 'Listado de peticiones' } },
+      },
+    },
+    '/api/reaperturas/peticiones': {
+      get: {
+        tags: ['Asignaciones y Reapertura'],
+        summary: 'Bandeja general de peticiones de reapertura (Admin / Coordinador)',
+        responses: { 200: { description: 'Listado de peticiones' } },
+      },
+    },
+    '/api/reaperturas/peticiones/{peticionId}/evaluar': {
+      patch: {
+        tags: ['Asignaciones y Reapertura'],
+        summary: 'Aprobar o rechazar petición de reapertura con justificación obligatoria',
+        responses: {
+          200: { description: 'Petición evaluada y auditada' },
+          403: respuestaError('Rol sin permiso', 'Solo Administrador o Coordinador'),
+          422: respuestaError('Justificación faltante', 'La justificación es obligatoria'),
+        },
+      },
+    },
     '/api/solicitudes/{id}/asignaciones': {
       post: {
         tags: ['Asignaciones y Reapertura'],

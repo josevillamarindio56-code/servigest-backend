@@ -34,11 +34,14 @@ model Usuario {
   cliente            Cliente?
   tecnico            Tecnico?
   solicitudesCreadas Solicitud[]        @relation("SolicitudCreadaPor")
+  continuidadesAutorizadas Solicitud[]  @relation("ContinuidadAutorizadaPor")
   asignacionesHechas Asignacion[]       @relation("AsignadoPor")
   historial          HistorialEstado[]
   adjuntosSubidos    Adjunto[]
   notificaciones     Notificacion[]
   tokensRecuperacion TokenRecuperacion[]
+  peticionesReaperturaSolicitadas SolicitudReapertura[] @relation("PeticionSolicitadaPor")
+  peticionesReaperturaEvaluadas   SolicitudReapertura[] @relation("PeticionEvaluadaPor")
 
   @@index([rolId])
   @@map("usuarios")
@@ -178,6 +181,9 @@ model Solicitud {
   equipoAfectado String?   @map("equipo_afectado")
   resolucion     String?   // obligatoria para cerrar (regla de negocio 1)
   fechaLimite    DateTime? @map("fecha_limite") // la calcula el backend
+  continuidadAutorizadaEn    DateTime? @map("continuidad_autorizada_en")
+  continuidadAutorizadaPorId Int?      @map("continuidad_autorizada_por_id")
+  continuidadJustificacion   String?   @map("continuidad_justificacion")
   creadaEn       DateTime  @default(now()) @map("creada_en")
   actualizadaEn  DateTime  @updatedAt @map("actualizada_en")
   cerradaEn      DateTime? @map("cerrada_en")
@@ -188,10 +194,12 @@ model Solicitud {
   prioridad    Prioridad         @relation(fields: [prioridadId], references: [id])
   estado       Estado            @relation(fields: [estadoId], references: [id])
   creadaPor    Usuario           @relation("SolicitudCreadaPor", fields: [creadaPorId], references: [id])
+  continuidadAutorizadaPor Usuario? @relation("ContinuidadAutorizadaPor", fields: [continuidadAutorizadaPorId], references: [id])
   adjuntos     Adjunto[]
   asignaciones Asignacion[]
   historial    HistorialEstado[]
   notificaciones Notificacion[]
+  peticionesReapertura SolicitudReapertura[]
 
   @@index([estadoId, prioridadId])
   @@index([fechaLimite])
@@ -268,4 +276,25 @@ model Notificacion {
 
   @@index([usuarioId, leida])
   @@map("notificaciones")
+}
+
+model SolicitudReapertura {
+  id                      Int       @id @default(autoincrement())
+  solicitudId             Int       @map("solicitud_id")
+  solicitadaPorId         Int       @map("solicitada_por_id")
+  motivo                  String
+  descripcion             String
+  estado                  String    @default("pendiente") // pendiente, aprobada, rechazada
+  evaluadaPorId           Int?      @map("evaluada_por_id")
+  justificacionEvaluacion String?   @map("justificacion_evaluacion")
+  creadaEn                DateTime  @default(now()) @map("creada_en")
+  evaluadaEn              DateTime? @map("evaluada_en")
+
+  solicitud     Solicitud @relation(fields: [solicitudId], references: [id], onDelete: Cascade)
+  solicitadaPor Usuario   @relation("PeticionSolicitadaPor", fields: [solicitadaPorId], references: [id])
+  evaluadaPor   Usuario?  @relation("PeticionEvaluadaPor", fields: [evaluadaPorId], references: [id])
+
+  @@index([solicitudId, estado])
+  @@index([estado, creadaEn])
+  @@map("solicitudes_reapertura")
 }
