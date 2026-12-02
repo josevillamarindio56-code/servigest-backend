@@ -18,6 +18,7 @@ const H = (usuarioId, rol, extra = {}) => ({
 const cliente1 = H(2, 'cliente', { 'x-cliente-id': '1' });
 const cliente2 = H(3, 'cliente', { 'x-cliente-id': '2' });
 const admin = H(1, 'administrador');
+const coordinador = H(5, 'coordinador');
 const tecnico = H(4, 'tecnico', { 'x-tecnico-id': '1' });
 
 async function api(method, ruta, headers, body) {
@@ -80,6 +81,24 @@ test('POST genera códigos únicos consecutivos', async () => {
   const b = await crear();
   assert.notEqual(a.codigo, b.codigo);
   assert.equal(Number(b.codigo.split('-')[2]), Number(a.codigo.split('-')[2]) + 1);
+});
+
+test('POST concurrentes reintenta una colisión y crea solicitud e historial una sola vez', async () => {
+  const resultados = await Promise.all([
+    api('POST', '/solicitudes', cliente1, nueva()),
+    api('POST', '/solicitudes', cliente1, nueva()),
+  ]);
+
+  assert.deepEqual(resultados.map((r) => r.status), [201, 201]);
+  const [primera, segunda] = resultados.map((r) => r.body.data);
+  assert.notEqual(primera.codigo, segunda.codigo);
+
+  for (const solicitud of [primera, segunda]) {
+    const historial = await api('GET', `/solicitudes/${solicitud.id}/historial`, cliente1);
+    assert.equal(historial.status, 200);
+    assert.equal(historial.body.data.length, 1);
+    assert.equal(historial.body.data[0].estadoNuevo.nombre, 'registrada');
+  }
 });
 
 test('POST rechaza datos inválidos (422)', async () => {
@@ -228,6 +247,125 @@ test('PATCH: un técnico no asignado no puede modificar (403)', async () => {
 
 test('PATCH: solicitud inexistente devuelve 404', async () => {
   assert.equal((await estado(99999999, 'aprobada')).status, 404);
+});
+
+test('PATCH: false y "false" no activan reapertura; el controlador valida los valores', async () => {
+  const s = await crear();
+  for (const e of ['aprobada', 'asignada', 'en_proceso', 'resuelta']) await estado(s.id, e);
+  await estado(s.id, 'cerrada', { resolucion: 'Reparación terminada' });
+  const historialAntes = (await api('GET', `/solicitudes/${s.id}/historial`, admin)).body.data.length;
+
+  const booleanoFalso = await api('PATCH', `/solicitudes/${s.id}/estado`, admin, {
+    estadoNuevo: 'en_proceso', reabrir: false,
+  });
+  const cadenaFalsa = await api('PATCH', `/solicitudes/${s.id}/estado`, admin, {
+    estadoNuevo: 'en_proceso', reabrir: 'false',
+  });
+  const valorInvalido = await api('PATCH', `/solicitudes/${s.id}/estado`, admin, {
+    estadoNuevo: 'en_proceso', reabrir: 'sí',
+  });
+  assert.equal(booleanoFalso.status, 409);
+  assert.equal(cadenaFalsa.status, 409);
+  assert.equal(valorInvalido.status, 422);
+  assert.equal((await api('GET', `/solicitudes/${s.id}/historial`, admin)).body.data.length, historialAntes);
+
+  const cadenaVerdadera = await api('PATCH', `/solicitudes/${s.id}/estado`, admin, {
+    estadoNuevo: 'en_proceso', reabrir: 'true', comentario: 'Reapertura autorizada',
+  });
+  assert.equal(cadenaVerdadera.status, 200);
+  assert.equal(cadenaVerdadera.body.data.estado.nombre, 'en_proceso');
+});
+
+test('POST continuidad SLA exige bloqueo, justificación y valida extensiones; registra historial', async () => {
+  const vigente = await crear();
+  const historialVigente = (await api('GET', `/solicitudes/${vigente.id}/historial`, admin)).body.data.length;
+  const denegadaVigente = await api('POST', `/solicitudes/${vigente.id}/autorizar-continuidad`, admin, {
+    justificacion: 'Todavía vigente',
+  });
+  assert.equal(denegadaVigente.status, 409);
+  assert.equal((await api('GET', `/solicitudes/${vigente.id}/historial`, admin)).body.data.length, historialVigente);
+
+  const sinJustificacion = await crear();
+  await prisma.solicitud.update({ where: { id: sinJustificacion.id }, data: { fechaLimite: new Date(Date.now() - 3600000) } });
+  assert.equal((await api('POST', `/solicitudes/${sinJustificacion.id}/autorizar-continuidad`, coordinador, {})).status, 422);
+
+  for (const horasExtension of [0, -1, '2.5', 'no-numérico', 'Infinity', Number.MAX_VALUE, null, '']) {
+    const s = await crear();
+    await prisma.solicitud.update({ where: { id: s.id }, data: { fechaLimite: new Date(Date.now() - 3600000) } });
+    const historialAntes = (await api('GET', `/solicitudes/${s.id}/historial`, admin)).body.data.length;
+    const resultado = await api('POST', `/solicitudes/${s.id}/autorizar-continuidad`, admin, {
+      justificacion: 'Validación de extensión', horasExtension,
+    });
+    assert.equal(resultado.status, 422, `horasExtension=${String(horasExtension)} debe rechazarse`);
+    assert.equal((await api('GET', `/solicitudes/${s.id}/historial`, admin)).body.data.length, historialAntes);
+  }
+
+  const sinExtension = await crear();
+  const limiteOriginal = new Date(Date.now() - 3600000);
+  await prisma.solicitud.update({ where: { id: sinExtension.id }, data: { fechaLimite: limiteOriginal } });
+  const autorizaSinExtension = await api('POST', `/solicitudes/${sinExtension.id}/autorizar-continuidad`, admin, {
+    justificacion: 'Continuidad autorizada sin ampliar plazo',
+  });
+  assert.equal(autorizaSinExtension.status, 200);
+  assert.equal(new Date(autorizaSinExtension.body.data.fechaLimite).getTime(), limiteOriginal.getTime());
+  const historialSinExtension = await api('GET', `/solicitudes/${sinExtension.id}/historial`, admin);
+  assert.ok(historialSinExtension.body.data.some((h) => h.comentario.includes('AUTORIZACIÓN DE CONTINUIDAD SLA')));
+
+  const conExtension = await crear();
+  await prisma.solicitud.update({ where: { id: conExtension.id }, data: { fechaLimite: new Date(Date.now() - 3600000) } });
+  const autorizaExtension = await api('POST', `/solicitudes/${conExtension.id}/autorizar-continuidad`, coordinador, {
+    justificacion: 'Extensión aprobada', horasExtension: 2,
+  });
+  assert.equal(autorizaExtension.status, 200);
+  const diferenciaMs = new Date(autorizaExtension.body.data.fechaLimite).getTime()
+    - new Date(autorizaExtension.body.data.continuidadAutorizadaEn).getTime();
+  assert.equal(diferenciaMs, 2 * 60 * 60 * 1000);
+});
+
+test('Peticiones de reapertura: duplicado concurrente y evaluación simultánea quedan protegidos', async () => {
+  const s = await crear();
+  for (const e of ['aprobada', 'asignada', 'en_proceso', 'resuelta']) await estado(s.id, e);
+  await estado(s.id, 'cerrada', { resolucion: 'Solicitud cerrada para prueba' });
+
+  const solicitudesSimultaneas = await Promise.all([
+    api('POST', `/solicitudes/${s.id}/peticiones-reapertura`, cliente1, {
+      motivo: 'Falla recurrente', descripcion: 'El equipo vuelve a presentar la misma falla',
+    }),
+    api('POST', `/solicitudes/${s.id}/peticiones-reapertura`, cliente1, {
+      motivo: 'Falla recurrente', descripcion: 'El equipo vuelve a presentar la misma falla',
+    }),
+  ]);
+  assert.deepEqual(solicitudesSimultaneas.map((r) => r.status).sort(), [201, 409]);
+
+  const pendientes = await prisma.solicitudReapertura.findMany({
+    where: { solicitudId: s.id, estado: 'pendiente' },
+  });
+  assert.equal(pendientes.length, 1);
+  const peticionId = pendientes[0].id;
+  const historialAntes = (await api('GET', `/solicitudes/${s.id}/historial`, admin)).body.data.length;
+
+  const decisiones = await Promise.all([
+    api('PATCH', `/reaperturas/peticiones/${peticionId}/evaluar`, admin, {
+      decision: 'aprobar', justificacion: 'Reingresa a revisión técnica',
+    }),
+    api('PATCH', `/reaperturas/peticiones/${peticionId}/evaluar`, coordinador, {
+      decision: 'rechazar', justificacion: 'La petición no procede',
+    }),
+  ]);
+  assert.deepEqual(decisiones.map((r) => r.status).sort(), [200, 409]);
+
+  const peticionFinal = await prisma.solicitudReapertura.findUnique({ where: { id: peticionId } });
+  const solicitudFinal = await prisma.solicitud.findUnique({ where: { id: s.id }, include: { estado: true } });
+  assert.equal(
+    solicitudFinal.estado.nombre,
+    peticionFinal.estado === 'aprobada' ? 'en_proceso' : 'cerrada'
+  );
+  const historialFinal = await api('GET', `/solicitudes/${s.id}/historial`, admin);
+  const decisionesRegistradas = historialFinal.body.data.filter((h) =>
+    h.comentario.includes('[REAPERTURA APROBADA]') || h.comentario.includes('[REAPERTURA RECHAZADA]')
+  );
+  assert.equal(decisionesRegistradas.length, 1);
+  assert.equal(historialFinal.body.data.length, historialAntes + 1);
 });
 
 // ─── Historial inalterable ────────────────────────────────────────────────

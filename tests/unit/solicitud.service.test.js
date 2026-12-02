@@ -20,6 +20,8 @@ let listadoCapturado = null;
 let ultimaSolicitudCodigo = null;
 let totalSolicitudesFake = 0;
 const codigosExistentes = new Set();
+let colisionesCodigoSimuladas = 0;
+let intentosInsercionSolicitud = 0;
 let prioridadFake = { id: 2, nombre: 'media', plazoHoras: 24 };
 let categoriaFake = { id: 3, nombre: 'Hardware', activa: true, especialidadId: 1 };
 let sedeFake = { id: 4, nombre: 'Matriz', clienteId: 1, activa: true };
@@ -29,16 +31,21 @@ let actualizacionesCondicionales = 0;
 let solicitudCreadaTx = null;
 let txActualizacionEstado = null;
 let txHistorialUltimo = null;
+let txActualizacionContinuidad = null;
 let notificacionDuranteTransaccion = null;
+let concurrenciaContinuidadAntesActualizar = false;
 
 function restablecerDatosDePrueba() {
   solicitudActual = null;
+  peticionActual = null;
   estadoConcurrenteAntesDeActualizar = null;
   historialCreado.length = 0;
   listadoCapturado = null;
   ultimaSolicitudCodigo = null;
   totalSolicitudesFake = 0;
   codigosExistentes.clear();
+  colisionesCodigoSimuladas = 0;
+  intentosInsercionSolicitud = 0;
   prioridadFake = { id: 2, nombre: 'media', plazoHoras: 24 };
   categoriaFake = { id: 3, nombre: 'Hardware', activa: true, especialidadId: 1 };
   sedeFake = { id: 4, nombre: 'Matriz', clienteId: 1, activa: true };
@@ -48,7 +55,9 @@ function restablecerDatosDePrueba() {
   solicitudCreadaTx = null;
   txActualizacionEstado = null;
   txHistorialUltimo = null;
+  txActualizacionContinuidad = null;
   notificacionDuranteTransaccion = null;
+  concurrenciaContinuidadAntesActualizar = false;
 }
 
 test.beforeEach(restablecerDatosDePrueba);
@@ -61,6 +70,7 @@ const estadoPorId = (id) => {
     : null;
 };
 
+let peticionActual = null;
 const prismaFalso = {
   estado: {
     findUnique: async ({ where }) => {
@@ -70,13 +80,38 @@ const prismaFalso = {
       return null;
     },
   },
+  solicitudReapertura: {
+    findFirst: async ({ where }) =>
+      peticionActual && peticionActual.solicitudId === where.solicitudId && peticionActual.estado === where.estado
+        ? peticionActual
+        : null,
+    findUnique: async ({ where }) => (peticionActual && peticionActual.id === where.id ? peticionActual : null),
+    create: async ({ data }) => {
+      peticionActual = { id: 10, ...data, solicitud: solicitudActual };
+      return peticionActual;
+    },
+    update: async ({ where, data }) => {
+      peticionActual = { ...peticionActual, ...data, id: where.id };
+      return peticionActual;
+    },
+    updateMany: async ({ where, data }) => {
+      if (!peticionActual || peticionActual.id !== where.id || peticionActual.estado !== where.estado) {
+        return { count: 0 };
+      }
+      peticionActual = { ...peticionActual, ...data };
+      return { count: 1 };
+    },
+  },
+  usuario: {
+    findMany: async () => [{ id: 1 }, { id: 5 }],
+  },
   solicitud: {
     findUnique: async ({ where }) => solicitudActual?.id === where.id ? solicitudActual : null,
     update: async ({ data }) => {
       solicitudActual = {
         ...solicitudActual,
         ...data,
-        estado: estadoPorId(data.estadoId),
+        estado: data.estadoId ? estadoPorId(data.estadoId) : solicitudActual.estado,
       };
       return solicitudActual;
     },
@@ -122,6 +157,15 @@ const repoSolicitudFalso = {
   buscarCategoriaServicio: async (id) => categoriaFake?.id === Number(id) ? categoriaFake : null,
   buscarSede: async (id) => sedeFake?.id === Number(id) ? sedeFake : null,
   crearConRelacionesRegistro: async (data, tx) => {
+    intentosInsercionSolicitud++;
+    if (colisionesCodigoSimuladas > 0 || codigosExistentes.has(data.codigo)) {
+      if (colisionesCodigoSimuladas > 0) colisionesCodigoSimuladas--;
+      codigosExistentes.add(data.codigo);
+      const error = new Error('Unique constraint failed on codigo');
+      error.code = 'P2002';
+      error.meta = { target: ['codigo'] };
+      throw error;
+    }
     solicitudCreadaTx = tx;
     const nueva = {
       id: 101,
@@ -146,6 +190,21 @@ const repoSolicitudFalso = {
   },
   buscarId: async (id) => solicitudActual?.id === Number(id) ? { id: solicitudActual.id } : null,
   buscarParaRespuestaCambioEstado: async (id) => solicitudActual?.id === Number(id) ? solicitudActual : null,
+  actualizarContinuidad: async (id, condiciones, data, tx) => {
+    txActualizacionContinuidad = tx;
+    if (concurrenciaContinuidadAntesActualizar) {
+      solicitudActual.estadoId = ESTADOS.cerrada;
+      solicitudActual.estado = estadoPorId(ESTADOS.cerrada);
+      concurrenciaContinuidadAntesActualizar = false;
+    }
+    if (
+      solicitudActual.estadoId !== condiciones.estadoId
+      || new Date(solicitudActual.fechaLimite).getTime() >= condiciones.fechaAutorizacion.getTime()
+      || solicitudActual.continuidadAutorizadaEn
+    ) return null;
+    solicitudActual = { ...solicitudActual, ...data, id: Number(id) };
+    return solicitudActual;
+  },
   buscarPorId: async () => solicitudActual,
   listar: async (parametros) => {
     listadoCapturado = parametros;
@@ -214,6 +273,44 @@ test('Creación: genera código sin colisiones y guarda solicitud e historial en
   assert.ok(solicitudCreadaTx);
   assert.equal(txHistorialUltimo, solicitudCreadaTx);
   assert.equal(notificacionDuranteTransaccion, false);
+});
+
+test('Creación: reintenta cuando la base rechaza un código duplicado', async () => {
+  colisionesCodigoSimuladas = 1;
+  const creada = await service.crear(datosNuevaSolicitud(1), { id: 20, rol: 'cliente', clienteId: 1 });
+
+  assert.equal(intentosInsercionSolicitud, 2);
+  assert.equal(transaccionesIniciadas, 2);
+  assert.equal(historialCreado.length, 1);
+  assert.equal(historialCreado[0].solicitudId, creada.id);
+  assert.ok(codigosExistentes.has(creada.codigo));
+  assert.notEqual(creada.codigo, `SOL-${new Date().getFullYear()}-0001`);
+});
+
+test('Creación: dos solicitudes concurrentes reciben códigos distintos e historiales completos', async () => {
+  const usuario = { id: 20, rol: 'cliente', clienteId: 1 };
+  const [primera, segunda] = await Promise.all([
+    service.crear(datosNuevaSolicitud(1), usuario),
+    service.crear(datosNuevaSolicitud(1), usuario),
+  ]);
+
+  assert.notEqual(primera.codigo, segunda.codigo);
+  assert.equal(historialCreado.length, 2);
+  assert.ok(historialCreado.every((registro) => registro.estadoAnteriorId === null));
+  assert.ok(codigosExistentes.has(primera.codigo));
+  assert.ok(codigosExistentes.has(segunda.codigo));
+});
+
+test('Creación: agotados los reintentos devuelve conflicto y no deja historial parcial', async () => {
+  colisionesCodigoSimuladas = 5;
+  await rechazaCon(
+    service.crear(datosNuevaSolicitud(1), { id: 20, rol: 'cliente', clienteId: 1 }),
+    409
+  );
+
+  assert.equal(intentosInsercionSolicitud, 5);
+  assert.equal(transaccionesIniciadas, 5);
+  assert.equal(historialCreado.length, 0);
 });
 
 const datosNuevaSolicitud = (clienteId) => ({
@@ -655,4 +752,211 @@ test('Semana 2 (Reapertura): rechaza con 403 si un técnico o cliente intenta re
   solicitudActual = crearSolicitud('cerrada');
   await rechazaCon(service.reabrir(1, { comentario: 'Intento no autorizado' }, { id: 3, rol: 'tecnico' }), 403);
   await rechazaCon(service.reabrir(1, { comentario: 'Intento no autorizado' }, { id: 4, rol: 'cliente' }), 403);
+});
+
+// ─── V3.1: Vencimiento SLA, Bloqueo a Técnico, Continuidad y Peticiones de Reapertura ───
+test('SLA Vencido: bloquea al técnico (403) hasta que Coordinador/Admin autorice continuidad', async () => {
+  const haceDosHoras = new Date(Date.now() - 2 * 3600 * 1000);
+  solicitudActual = crearSolicitud('en_proceso', {
+    fechaLimite: haceDosHoras,
+    asignaciones: [{ activa: true, tecnicoId: 1, tecnico: { usuarioId: 4 } }],
+  });
+  const tec = { id: 4, rol: 'tecnico', tecnicoId: 1 };
+
+  // Bloqueada por vencimiento -> 403 para técnico
+  await rechazaCon(service.cambiarEstado(1, { estadoNuevoNombre: 'resuelta', resolucion: 'Reparado' }, tec), 403);
+
+  // Técnico no puede autorizar continuidad (403)
+  await rechazaCon(service.autorizarContinuidad(1, { justificacion: 'Intento técnico' }, tec), 403);
+
+  // Coordinador autoriza continuidad con justificación obligatoria -> desbloquea al técnico
+  historialCreado.length = 0;
+  await service.autorizarContinuidad(1, { justificacion: 'Se autoriza continuar reparación en sitio' }, { id: 5, rol: 'coordinador' });
+  assert.equal(historialCreado.length, 1);
+  assert.ok(historialCreado[0].comentario.includes('AUTORIZACIÓN DE CONTINUIDAD SLA'));
+  assert.ok(txActualizacionContinuidad);
+  assert.equal(txHistorialUltimo, txActualizacionContinuidad);
+
+  const res = await service.cambiarEstado(1, { estadoNuevoNombre: 'resuelta', resolucion: 'Reparado tras autorización' }, tec);
+  assert.ok(res);
+});
+
+test('Continuidad SLA: solo se autoriza si la solicitud está vencida y bloqueada', async () => {
+  solicitudActual = crearSolicitud('en_proceso', { fechaLimite: new Date(Date.now() + 60 * 60 * 1000) });
+  await rechazaCon(
+    service.autorizarContinuidad(1, { justificacion: 'Aún dentro del plazo' }, admin),
+    409
+  );
+  assert.equal(transaccionesIniciadas, 0);
+  assert.equal(historialCreado.length, 0);
+
+  solicitudActual.fechaLimite = new Date(Date.now() - 60 * 60 * 1000);
+  await service.autorizarContinuidad(1, { justificacion: 'SLA vencido y trabajo pendiente' }, admin);
+  assert.equal(transaccionesIniciadas, 1);
+  assert.equal(historialCreado.length, 1);
+});
+
+test('Continuidad SLA: el repositorio evita autorizar una solicitud que cambió concurrentemente', async () => {
+  solicitudActual = crearSolicitud('en_proceso', { fechaLimite: new Date(Date.now() - 60 * 60 * 1000) });
+  concurrenciaContinuidadAntesActualizar = true;
+  await rechazaCon(
+    service.autorizarContinuidad(1, { justificacion: 'Intento después del cambio' }, admin),
+    409
+  );
+  assert.equal(solicitudActual.estado.nombre, 'cerrada');
+  assert.equal(historialCreado.length, 0);
+});
+
+test('Continuidad SLA: acepta una extensión positiva desde la hora de autorización', async () => {
+  const ahora = new Date();
+  solicitudActual = crearSolicitud('en_proceso', { fechaLimite: new Date(ahora.getTime() - 60 * 60 * 1000) });
+  await service.autorizarContinuidad(
+    1,
+    { justificacion: 'Extensión aprobada', horasExtension: 2.5 },
+    { id: 5, rol: 'coordinador' }
+  );
+  const horasHastaNuevoLimite = (solicitudActual.fechaLimite.getTime() - Date.now()) / 3600000;
+  assert.ok(horasHastaNuevoLimite > 2.49 && horasHastaNuevoLimite <= 2.5);
+  assert.equal(historialCreado.length, 1);
+  assert.equal(txHistorialUltimo, txActualizacionContinuidad);
+});
+
+test('Continuidad SLA: permite omitir la extensión y rechaza valores inválidos', async () => {
+  solicitudActual = crearSolicitud('en_proceso', { fechaLimite: new Date(Date.now() - 60 * 60 * 1000) });
+  const fechaOriginal = solicitudActual.fechaLimite;
+  await service.autorizarContinuidad(1, { justificacion: 'Continuar sin ampliar el plazo' }, admin);
+  assert.equal(solicitudActual.fechaLimite, fechaOriginal);
+
+  for (const horasExtension of [0, -1, '2.5', 'abc', Infinity, NaN, Number.MAX_VALUE, null, '']) {
+    solicitudActual = crearSolicitud('en_proceso', { fechaLimite: new Date(Date.now() - 60 * 60 * 1000) });
+    const transaccionesAntes = transaccionesIniciadas;
+    const historialAntes = historialCreado.length;
+    await rechazaCon(
+      service.autorizarContinuidad(1, { justificacion: 'Extensión inválida', horasExtension }, admin),
+      422
+    );
+    assert.equal(transaccionesIniciadas, transaccionesAntes);
+    assert.equal(historialCreado.length, historialAntes);
+  }
+});
+
+test('Control de cierre: el técnico no puede cerrar formalmente la solicitud (403)', async () => {
+  solicitudActual = crearSolicitud('resuelta', {
+    resolucion: 'Reparación ejecutada',
+    asignaciones: [{ activa: true, tecnicoId: 1, tecnico: { usuarioId: 4 } }],
+  });
+  await rechazaCon(
+    service.cambiarEstado(1, { estadoNuevoNombre: 'cerrada', resolucion: 'Intento cierre técnico' }, { id: 4, rol: 'tecnico', tecnicoId: 1 }),
+    403
+  );
+});
+
+test('Petición de reapertura por Cliente + Aprobación y Rechazo por Coordinador/Admin', async () => {
+  peticionActual = null;
+  solicitudActual = crearSolicitud('cerrada', { clienteId: 1, cliente: { id: 1, usuarioId: 2 } });
+  const cli = { id: 2, rol: 'cliente', clienteId: 1 };
+  const coord = { id: 5, rol: 'coordinador' };
+
+  // Motivo y descripción obligatorios (422)
+  await rechazaCon(service.solicitarReaperturaCliente(1, { motivo: '', descripcion: 'Detalle' }, cli), 422);
+  await rechazaCon(service.solicitarReaperturaCliente(1, { motivo: 'Reincidencia', descripcion: '' }, cli), 422);
+
+  // Cliente registra petición sin alterar estado de la solicitud
+  historialCreado.length = 0;
+  const pet = await service.solicitarReaperturaCliente(
+    1,
+    { motivo: 'Falla recurrente', descripcion: 'El equipo volvió a apagarse a las 2 horas' },
+    cli
+  );
+  assert.equal(pet.estado, 'pendiente');
+  assert.equal(solicitudActual.estado.nombre, 'cerrada');
+  assert.ok(historialCreado[0].comentario.includes('PETICIÓN DE REAPERTURA'));
+
+  // Evaluar requiere justificación obligatoria (422) y rol autorizado (403)
+  await rechazaCon(service.evaluarPeticionReapertura(pet.id, { decision: 'aprobar', justificacion: '  ' }, coord), 422);
+  await rechazaCon(service.evaluarPeticionReapertura(pet.id, { decision: 'aprobar', justificacion: 'Ok' }, cli), 403);
+
+  // Rechazo conserva estado anterior y audita
+  const rech = await service.evaluarPeticionReapertura(
+    pet.id,
+    { decision: 'rechazar', justificacion: 'La nueva falla corresponde a otro equipo no cubierto' },
+    coord
+  );
+  assert.equal(rech.estado, 'rechazada');
+  assert.equal(solicitudActual.estado.nombre, 'cerrada');
+
+  // Nueva petición y aprobación habilita flujo en estado en_proceso
+  peticionActual = null;
+  const pet2 = await service.solicitarReaperturaCliente(
+    1,
+    { motivo: 'Garantía de reparación', descripcion: 'Mismo compresor presenta fuga en unión reparada' },
+    cli
+  );
+  const aprob = await service.evaluarPeticionReapertura(
+    pet2.id,
+    { decision: 'aprobar', justificacion: 'Se valida cobertura de garantía; reingresa a atención técnica' },
+    coord
+  );
+  assert.equal(aprob.estado, 'aprobada');
+  assert.equal(solicitudActual.estado.nombre, 'en_proceso');
+});
+
+test('Reapertura: el índice único se traduce a conflicto y no deja historial parcial', async () => {
+  solicitudActual = crearSolicitud('cerrada', { clienteId: 1 });
+  const crearOriginal = prismaFalso.solicitudReapertura.create;
+  prismaFalso.solicitudReapertura.create = async () => {
+    const error = new Error('unique partial index');
+    error.code = 'P2002';
+    throw error;
+  };
+  try {
+    await rechazaCon(
+      service.solicitarReaperturaCliente(
+        1,
+        { motivo: 'Reincidencia', descripcion: 'Se repitió el problema' },
+        { id: 2, rol: 'cliente', clienteId: 1 }
+      ),
+      409
+    );
+  } finally {
+    prismaFalso.solicitudReapertura.create = crearOriginal;
+  }
+  assert.equal(historialCreado.length, 0);
+});
+
+test('Reapertura: dos evaluaciones concurrentes producen una sola decisión e historial', async () => {
+  solicitudActual = crearSolicitud('cerrada', { clienteId: 1 });
+  const cliente = { id: 2, rol: 'cliente', clienteId: 1 };
+  const coordinador = { id: 5, rol: 'coordinador' };
+  const peticion = await service.solicitarReaperturaCliente(
+    1,
+    { motivo: 'Reincidencia', descripcion: 'El problema apareció de nuevo' },
+    cliente
+  );
+  const historialAntes = historialCreado.length;
+
+  const resultados = await Promise.allSettled([
+    service.evaluarPeticionReapertura(
+      peticion.id,
+      { decision: 'aprobar', justificacion: 'Reingresa a atención' },
+      coordinador
+    ),
+    service.evaluarPeticionReapertura(
+      peticion.id,
+      { decision: 'rechazar', justificacion: 'No procede la cobertura' },
+      coordinador
+    ),
+  ]);
+
+  assert.equal(resultados.filter((r) => r.status === 'fulfilled').length, 1);
+  const rechazadasPorCompetencia = resultados.filter((r) => r.status === 'rejected');
+  assert.equal(rechazadasPorCompetencia.length, 1);
+  assert.equal(rechazadasPorCompetencia[0].reason.status, 409);
+  assert.equal(historialCreado.length, historialAntes + 1);
+  assert.ok(['aprobada', 'rechazada'].includes(peticionActual.estado));
+  assert.equal(txHistorialUltimo, prismaFalso);
+  assert.equal(
+    solicitudActual.estado.nombre,
+    peticionActual.estado === 'aprobada' ? 'en_proceso' : 'cerrada'
+  );
 });

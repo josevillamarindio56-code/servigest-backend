@@ -2,7 +2,6 @@
 const prisma = require('../config/db');
 
 const solicitudRepository = {
-
   // Ejecuta el callback dentro de una transacción Prisma.
   async enTransaccion(callback) {
     return prisma.$transaction(callback);
@@ -55,6 +54,39 @@ const solicitudRepository = {
     });
   },
 
+  // Autoriza continuidad solo si la solicitud sigue vencida y conserva el estado leído.
+  async actualizarContinuidad(id, condiciones, data, tx = prisma) {
+    const actualizacion = await tx.solicitud.updateMany({
+      where: {
+        id: Number(id),
+        estadoId: Number(condiciones.estadoId),
+        fechaLimite: { lt: condiciones.fechaAutorizacion },
+        continuidadAutorizadaEn: null,
+      },
+      data,
+    });
+    if (actualizacion.count !== 1) return null;
+
+    return tx.solicitud.findUnique({
+      where: { id: Number(id) },
+      include: {
+        cliente: { select: { id: true, razonSocial: true, usuarioId: true } },
+        sede: { select: { id: true, nombre: true, ciudad: true } },
+        categoria: {
+          select: {
+            id: true,
+            nombre: true,
+            especialidadId: true,
+            especialidad: { select: { id: true, nombre: true } },
+          },
+        },
+        prioridad: { select: { id: true, nombre: true, plazoHoras: true } },
+        estado: { select: { id: true, nombre: true, esFinal: true } },
+        continuidadAutorizadaPor: { select: { id: true, nombre: true } },
+      },
+    });
+  },
+
   // Actualiza solo si la solicitud conserva el estado que se leyó antes.
   async actualizarEstadoCondicional(id, estadoId, data, tx = prisma) {
     return tx.solicitud.updateMany({
@@ -94,18 +126,26 @@ const solicitudRepository = {
     return await prisma.solicitud.findUnique({
       where: { id: Number(id) },
       include: {
-        cliente:   { select: { id: true, razonSocial: true } },
-        sede:      { select: { id: true, nombre: true } },
-        categoria: { select: { id: true, nombre: true } },
+        cliente: { select: { id: true, razonSocial: true, usuarioId: true } },
+        sede: { select: { id: true, nombre: true, ciudad: true } },
+        categoria: {
+          select: {
+            id: true,
+            nombre: true,
+            especialidadId: true,
+            especialidad: { select: { id: true, nombre: true } },
+          },
+        },
         prioridad: { select: { id: true, nombre: true, plazoHoras: true } },
-        estado:    { select: { id: true, nombre: true, esFinal: true } },
+        estado: { select: { id: true, nombre: true, esFinal: true } },
         creadaPor: { select: { id: true, nombre: true } },
+        continuidadAutorizadaPor: { select: { id: true, nombre: true } },
         historial: {
           orderBy: { creadoEn: 'asc' },
           include: {
             estadoAnterior: { select: { id: true, nombre: true } },
-            estadoNuevo:    { select: { id: true, nombre: true } },
-            usuario:        { select: { id: true, nombre: true } },
+            estadoNuevo: { select: { id: true, nombre: true } },
+            usuario: { select: { id: true, nombre: true } },
           },
         },
         asignaciones: {
@@ -115,6 +155,13 @@ const solicitudRepository = {
         adjuntos: {
           orderBy: { subidoEn: 'desc' },
           include: { subidoPor: { select: { id: true, nombre: true } } },
+        },
+        peticionesReapertura: {
+          orderBy: { creadaEn: 'desc' },
+          include: {
+            solicitadaPor: { select: { id: true, nombre: true, correo: true } },
+            evaluadaPor: { select: { id: true, nombre: true } },
+          },
         },
       },
     });
@@ -130,10 +177,18 @@ const solicitudRepository = {
         take: limit,
         orderBy: { creadaEn: 'desc' },
         include: {
-          cliente:   { select: { id: true, razonSocial: true } },
-          categoria: { select: { id: true, nombre: true } },
-          prioridad: { select: { id: true, nombre: true } },
-          estado:    { select: { id: true, nombre: true } },
+          cliente: { select: { id: true, razonSocial: true } },
+          sede: { select: { id: true, nombre: true, ciudad: true } },
+          categoria: {
+            select: {
+              id: true,
+              nombre: true,
+              especialidadId: true,
+              especialidad: { select: { id: true, nombre: true } },
+            },
+          },
+          prioridad: { select: { id: true, nombre: true, plazoHoras: true } },
+          estado: { select: { id: true, nombre: true, esFinal: true } },
           asignaciones: {
             where: { activa: true },
             include: { tecnico: { include: { usuario: { select: { id: true, nombre: true } } } } },

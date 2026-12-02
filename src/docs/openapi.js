@@ -98,6 +98,9 @@ module.exports = {
           proximaAVencer: { type: 'boolean' },
           cumplimientoPlazo: { type: 'boolean', nullable: true },
           horasRestantes: { type: 'number', nullable: true },
+          tiempoRestanteHHMM: { type: 'string', nullable: true, example: '12:30' },
+          bloqueadaPorVencimiento: { type: 'boolean' },
+          continuidadAutorizada: { type: 'boolean' },
         },
       },
       Solicitud: {
@@ -114,6 +117,9 @@ module.exports = {
           equipoAfectado: { type: 'string', nullable: true },
           resolucion: { type: 'string', nullable: true },
           fechaLimite: { type: 'string', format: 'date-time' },
+          continuidadAutorizadaEn: { type: 'string', format: 'date-time', nullable: true },
+          continuidadAutorizadaPorId: { type: 'integer', nullable: true },
+          continuidadJustificacion: { type: 'string', nullable: true },
           creadaEn: { type: 'string', format: 'date-time' },
           plazo: { $ref: '#/components/schemas/Plazo' },
         },
@@ -141,6 +147,84 @@ module.exports = {
           },
           resolucion: { type: 'string', example: 'Se recargó el gas refrigerante' },
           comentario: { type: 'string', example: 'Aprobada por coordinación' },
+        },
+      },
+      AutorizarContinuidad: {
+        type: 'object',
+        required: ['justificacion'],
+        properties: {
+          justificacion: { type: 'string', minLength: 1, pattern: '\\S', example: 'Repuesto recibido; se autoriza continuar la reparación' },
+          horasExtension: { type: 'number', minimum: 0, exclusiveMinimum: true, example: 8 },
+        },
+      },
+      NuevaPeticionReapertura: {
+        type: 'object',
+        required: ['motivo', 'descripcion'],
+        properties: {
+          motivo: { type: 'string', minLength: 1, pattern: '\\S', example: 'Falla recurrente' },
+          descripcion: { type: 'string', minLength: 1, pattern: '\\S', example: 'El equipo volvió a presentar la misma falla después de la reparación.' },
+        },
+      },
+      EvaluarPeticionReapertura: {
+        type: 'object',
+        required: ['decision', 'justificacion'],
+        properties: {
+          decision: { type: 'string', enum: ['aprobar', 'rechazar'], example: 'aprobar' },
+          justificacion: { type: 'string', minLength: 1, pattern: '\\S', example: 'Se valida la cobertura y se autoriza el reingreso.' },
+        },
+      },
+      PeticionReapertura: {
+        type: 'object',
+        properties: {
+          id: { type: 'integer' },
+          solicitudId: { type: 'integer' },
+          solicitadaPorId: { type: 'integer' },
+          motivo: { type: 'string' },
+          descripcion: { type: 'string' },
+          estado: { type: 'string', enum: ['pendiente', 'aprobada', 'rechazada'] },
+          evaluadaPorId: { type: 'integer', nullable: true },
+          justificacionEvaluacion: { type: 'string', nullable: true },
+          creadaEn: { type: 'string', format: 'date-time' },
+          evaluadaEn: { type: 'string', format: 'date-time', nullable: true },
+          solicitadaPor: {
+            type: 'object',
+            properties: { id: { type: 'integer' }, nombre: { type: 'string' }, correo: { type: 'string' } },
+          },
+          evaluadaPor: {
+            type: 'object',
+            properties: { id: { type: 'integer' }, nombre: { type: 'string' } },
+          },
+          solicitud: {
+            type: 'object',
+            properties: {
+              id: { type: 'integer' },
+              codigo: { type: 'string' },
+              estado: { type: 'object', properties: { id: { type: 'integer' }, nombre: { type: 'string' } } },
+              cliente: { type: 'object', properties: { id: { type: 'integer' }, razonSocial: { type: 'string' } } },
+              categoria: { type: 'object', properties: { id: { type: 'integer' }, nombre: { type: 'string' } } },
+            },
+          },
+        },
+      },
+      RespuestaSolicitud: {
+        type: 'object',
+        properties: {
+          data: { $ref: '#/components/schemas/Solicitud' },
+          error: { type: 'object', nullable: true, example: null },
+        },
+      },
+      RespuestaPeticionReapertura: {
+        type: 'object',
+        properties: {
+          data: { $ref: '#/components/schemas/PeticionReapertura' },
+          error: { type: 'object', nullable: true, example: null },
+        },
+      },
+      RespuestaListaPeticionesReapertura: {
+        type: 'object',
+        properties: {
+          data: { type: 'array', items: { $ref: '#/components/schemas/PeticionReapertura' } },
+          error: { type: 'object', nullable: true, example: null },
         },
       },
     },
@@ -266,6 +350,7 @@ module.exports = {
         requestBody: { required: true, content: { 'application/json': { schema: { $ref: '#/components/schemas/NuevaSolicitud' } } } },
         responses: {
           201: { description: 'Solicitud creada', content: { 'application/json': { example: { data: solicitudEjemplo, error: null } } } },
+          409: respuestaError('No se pudo reservar un código único tras varios intentos', 'No se pudo asignar un código único después de varios intentos. Vuelve a registrar la solicitud.'),
           422: respuestaError('Datos inválidos o faltantes', 'descripcion es obligatoria'),
         },
       },
@@ -352,6 +437,99 @@ module.exports = {
           403: respuestaError('Rol sin permiso', 'Solo el coordinador o administrador está autorizado para reabrir una solicitud cerrada'),
           409: respuestaError('La solicitud no está cerrada', 'Solo se pueden reabrir solicitudes en estado "cerrada"'),
           422: respuestaError('Comentario faltante', 'El comentario de justificación es obligatorio para la reapertura autorizada'),
+        },
+      },
+    },
+    '/api/solicitudes/{id}/autorizar-continuidad': {
+      post: {
+        tags: ['Asignaciones y Reapertura'],
+        summary: 'Autorizar continuidad operativa de una solicitud vencida por SLA',
+        description: 'Exclusivo de `administrador` o `coordinador`. Solo autoriza solicitudes vencidas y bloqueadas por SLA. La extensión es opcional; si se envía debe ser un número finito mayor que cero y se calcula desde el momento de autorización.',
+        parameters: [idParam],
+        requestBody: {
+          required: true,
+          content: { 'application/json': { schema: { $ref: '#/components/schemas/AutorizarContinuidad' } } },
+        },
+        responses: {
+          200: {
+            description: 'Continuidad autorizada; devuelve la solicitud con indicadores de plazo',
+            content: { 'application/json': { schema: { $ref: '#/components/schemas/RespuestaSolicitud' }, example: { data: { ...solicitudEjemplo, continuidadAutorizadaEn: '2026-12-01T12:00:00.000Z', continuidadAutorizadaPorId: 1, continuidadJustificacion: 'Repuesto recibido', plazo: { vencida: true, proximaAVencer: false, cumplimientoPlazo: false, horasRestantes: -1, tiempoRestanteHHMM: '00:00', bloqueadaPorVencimiento: false, continuidadAutorizada: true } }, error: null } } },
+          },
+          401: respuestaError('No autenticado', 'Token de autenticación requerido o inválido'),
+          403: respuestaError('Rol sin permiso', 'Solo Administrador o Coordinador puede autorizar continuidad'),
+          404: respuestaError('Solicitud no encontrada', 'Solicitud no encontrada'),
+          409: respuestaError('Estado incompatible o solicitud no vencida/bloqueada', 'Solo se puede autorizar continuidad cuando la solicitud está vencida y bloqueada por SLA'),
+          422: respuestaError('Justificación o extensión inválida', 'La justificación es obligatoria y la extensión debe ser positiva, finita y producir una fecha válida'),
+        },
+      },
+    },
+    '/api/solicitudes/{id}/peticiones-reapertura': {
+      post: {
+        tags: ['Asignaciones y Reapertura'],
+        summary: 'Enviar petición formal de reapertura (Cliente)',
+        description: 'Solo el cliente propietario de la solicitud puede enviar una petición cuando está resuelta, cerrada o vencida. Motivo y descripción deben contener texto después de quitar espacios. El estado de la solicitud no cambia hasta la evaluación.',
+        parameters: [idParam],
+        requestBody: {
+          required: true,
+          content: { 'application/json': { schema: { $ref: '#/components/schemas/NuevaPeticionReapertura' } } },
+        },
+        responses: {
+          201: {
+            description: 'Petición creada en estado pendiente',
+            content: { 'application/json': { schema: { $ref: '#/components/schemas/RespuestaPeticionReapertura' }, example: { data: { id: 1, solicitudId: 10, solicitadaPorId: 2, motivo: 'Falla recurrente', descripcion: 'La falla volvió a aparecer.', estado: 'pendiente', evaluadaPorId: null, justificacionEvaluacion: null, creadaEn: '2026-12-01T12:00:00.000Z', evaluadaEn: null, solicitadaPor: { id: 2, nombre: 'Cliente Demo', correo: 'cliente@servigest.test' }, solicitud: { id: 10, codigo: 'SOL-2026-0010' } }, error: null } } },
+          },
+          401: respuestaError('No autenticado', 'Token de autenticación requerido o inválido'),
+          403: respuestaError('Rol sin permiso', 'Exclusivo del rol Cliente'),
+          404: respuestaError('Solicitud no encontrada o no visible', 'Solicitud no encontrada'),
+          409: respuestaError('Estado incompatible o petición ya pendiente', 'La solicitud no es elegible para reapertura o ya tiene una petición pendiente'),
+          422: respuestaError('Datos faltantes', 'Motivo y descripción son obligatorios'),
+        },
+      },
+      get: {
+        tags: ['Asignaciones y Reapertura'],
+        summary: 'Listar peticiones de reapertura de una solicitud',
+        description: 'Devuelve las peticiones asociadas a una solicitud que el usuario puede consultar según las reglas de visibilidad del módulo.',
+        parameters: [idParam],
+        responses: {
+          200: { description: 'Listado de peticiones', content: { 'application/json': { schema: { $ref: '#/components/schemas/RespuestaListaPeticionesReapertura' }, example: { data: [], error: null } } } },
+          401: respuestaError('No autenticado', 'Token de autenticación requerido o inválido'),
+          404: respuestaError('Solicitud no encontrada o no visible', 'Solicitud no encontrada'),
+        },
+      },
+    },
+    '/api/reaperturas/peticiones': {
+      get: {
+        tags: ['Asignaciones y Reapertura'],
+        summary: 'Bandeja general de peticiones de reapertura (Admin / Coordinador)',
+        description: 'Solo administrador y coordinador. Permite filtrar por el estado textual de la petición.',
+        parameters: [{ name: 'estado', in: 'query', required: false, schema: { type: 'string' }, description: 'Filtra por el valor del campo estado de la petición.' }],
+        responses: {
+          200: { description: 'Listado de peticiones', content: { 'application/json': { schema: { $ref: '#/components/schemas/RespuestaListaPeticionesReapertura' }, example: { data: [], error: null } } } },
+          401: respuestaError('No autenticado', 'Token de autenticación requerido o inválido'),
+          403: respuestaError('Rol sin permiso', 'Solo Administrador o Coordinador puede consultar la bandeja general de reaperturas'),
+        },
+      },
+    },
+    '/api/reaperturas/peticiones/{peticionId}/evaluar': {
+      patch: {
+        tags: ['Asignaciones y Reapertura'],
+        summary: 'Aprobar o rechazar petición de reapertura con justificación obligatoria',
+        description: 'Solo administrador o coordinador. La petición debe seguir pendiente; aprobar cambia la solicitud a `en_proceso` y rechazar conserva su estado.',
+        parameters: [{ ...idParam, name: 'peticionId', description: 'ID de la petición de reapertura' }],
+        requestBody: {
+          required: true,
+          content: { 'application/json': { schema: { $ref: '#/components/schemas/EvaluarPeticionReapertura' } } },
+        },
+        responses: {
+          200: {
+            description: 'Petición evaluada; devuelve su estado y datos de evaluación',
+            content: { 'application/json': { schema: { $ref: '#/components/schemas/RespuestaPeticionReapertura' }, example: { data: { id: 1, solicitudId: 10, solicitadaPorId: 2, motivo: 'Falla recurrente', descripcion: 'La falla volvió a aparecer.', estado: 'aprobada', evaluadaPorId: 1, justificacionEvaluacion: 'Se valida cobertura.', creadaEn: '2026-12-01T12:00:00.000Z', evaluadaEn: '2026-12-01T13:00:00.000Z', solicitadaPor: { id: 2, nombre: 'Cliente Demo', correo: 'cliente@servigest.test' }, evaluadaPor: { id: 1, nombre: 'Admin Demo' } }, error: null } } },
+          },
+          401: respuestaError('No autenticado', 'Token de autenticación requerido o inválido'),
+          403: respuestaError('Rol sin permiso', 'Solo Administrador o Coordinador'),
+          404: respuestaError('Petición no encontrada', 'Petición de reapertura no encontrada'),
+          409: respuestaError('Petición evaluada o solicitud modificada concurrentemente', 'La petición ya fue evaluada o la solicitud cambió durante la evaluación'),
+          422: respuestaError('Decisión o justificación inválida', 'El campo decision debe ser "aprobar" o "rechazar" y la justificación es obligatoria'),
         },
       },
     },
