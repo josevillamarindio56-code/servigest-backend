@@ -7,6 +7,17 @@ const notificacionService = require('./notificacion.service');
 const { crearError } = require('../middlewares/errorHandler');
 
 const LIMITE_MAXIMO_PAGINACION = 100;
+const MAX_INTENTOS_CREACION_SOLICITUD = 5;
+
+function esColisionCodigoSolicitud(error) {
+  if (error?.code !== 'P2002') return false;
+
+  const objetivo = error.meta?.target;
+  if (objetivo === undefined) return true;
+
+  const campos = Array.isArray(objetivo) ? objetivo : [objetivo];
+  return campos.some((campo) => String(campo).toLowerCase().includes('codigo'));
+}
 
 function validarEnteroPositivo(valor, campo, predeterminado, maximo) {
   if (valor === undefined) return predeterminado;
@@ -74,16 +85,19 @@ const TRANSICIONES_VALIDAS = {
   cancelada:             [],
 };
 
+// Transiciones permitidas para un técnico con asignación activa.
+const TRANSICIONES_TECNICO = {
+  asignada: ['en_proceso', 'pendiente_informacion'],
+  en_proceso: ['pendiente_informacion', 'resuelta'],
+  pendiente_informacion: ['en_proceso'],
+};
+
 // ─── Generar código único de solicitud (ej. SOL-2026-0001) ────────────────
-async function generarCodigo(tx = prisma) {
+async function generarCodigo(tx) {
   const anio = new Date().getFullYear();
   const prefijo = `SOL-${anio}-`;
 
-  const ultima = await tx.solicitud.findFirst({
-    where: { codigo: { startsWith: prefijo } },
-    orderBy: { codigo: 'desc' },
-    select: { codigo: true },
-  });
+  const ultima = await solicitudRepository.buscarUltimoCodigo(prefijo, tx);
 
   let siguienteNumero = 1;
   if (ultima && ultima.codigo) {
@@ -93,12 +107,12 @@ async function generarCodigo(tx = prisma) {
       siguienteNumero = ultimoNum + 1;
     }
   } else {
-    const total = await tx.solicitud.count();
+    const total = await solicitudRepository.contarTotal(tx);
     siguienteNumero = total + 1;
   }
 
   let codigoCandidato = `${prefijo}${String(siguienteNumero).padStart(4, '0')}`;
-  while (await tx.solicitud.findUnique({ where: { codigo: codigoCandidato } })) {
+  while (await solicitudRepository.existeCodigo(codigoCandidato, tx)) {
     siguienteNumero++;
     codigoCandidato = `${prefijo}${String(siguienteNumero).padStart(4, '0')}`;
   }
@@ -107,25 +121,25 @@ async function generarCodigo(tx = prisma) {
 }
 
 // ─── Helpers para buscar Estado y Prioridad en BD ─────────────────────────
-async function resolverEstado(estadoInput, tx = prisma) {
+async function resolverEstado(estadoInput, tx) {
   if (!estadoInput) throw crearError(422, 'El estado es obligatorio');
 
   const estado = typeof estadoInput === 'number' || /^\d+$/.test(String(estadoInput))
-    ? await tx.estado.findUnique({ where: { id: Number(estadoInput) } })
-    : await tx.estado.findUnique({ where: { nombre: String(estadoInput).toLowerCase().trim() } });
+    ? await solicitudRepository.buscarEstado({ id: Number(estadoInput) }, tx)
+    : await solicitudRepository.buscarEstado({ nombre: String(estadoInput).toLowerCase().trim() }, tx);
 
   if (!estado) throw crearError(422, `Estado no válido: "${estadoInput}"`);
   return estado;
 }
 
-async function resolverPrioridad({ prioridadId, prioridad }, tx = prisma) {
+async function resolverPrioridad({ prioridadId, prioridad }, tx) {
   let registro = null;
   if (prioridadId !== undefined && prioridadId !== null) {
-    registro = await tx.prioridad.findUnique({ where: { id: Number(prioridadId) } });
+    registro = await solicitudRepository.buscarPrioridad({ id: Number(prioridadId) }, tx);
   } else if (prioridad) {
-    registro = await tx.prioridad.findUnique({
-      where: { nombre: String(prioridad).toLowerCase().trim() },
-    });
+    registro = await solicitudRepository.buscarPrioridad({
+      nombre: String(prioridad).toLowerCase().trim(),
+    }, tx);
   }
 
   if (!registro) {
@@ -208,6 +222,105 @@ function enriquecerSolicitud(solicitud) {
   };
 }
 
+function validarParametrosListado(query) {
+  const {
+    page = query.pagina || 1,
+    limit = query.limite || 20,
+    estadoId,
+    prioridadId,
+    categoriaId,
+    clienteId,
+    tecnicoId,
+    fechaDesde = query.desde,
+    fechaHasta = query.hasta,
+  } = query;
+
+  const filtros = {
+    page: validarEnteroPositivo(page, 'page'),
+    limit: validarEnteroPositivo(limit, 'limit', undefined, LIMITE_MAXIMO_PAGINACION),
+    estadoId: validarIdFiltro(estadoId, 'estadoId'),
+    prioridadId: validarIdFiltro(prioridadId, 'prioridadId'),
+    categoriaId: validarIdFiltro(categoriaId, 'categoriaId'),
+    clienteId: validarIdFiltro(clienteId, 'clienteId'),
+    tecnicoId: validarIdFiltro(tecnicoId, 'tecnicoId'),
+    fechaDesde: validarFechaConsulta(fechaDesde, 'desde'),
+    fechaHasta: validarFechaConsulta(fechaHasta, 'hasta'),
+  };
+
+  if (filtros.fechaDesde && filtros.fechaHasta && filtros.fechaDesde > filtros.fechaHasta) {
+    throw crearError(400, 'desde no puede ser posterior a hasta', 'VALIDACION_FALLIDA');
+  }
+
+  return filtros;
+}
+
+function construirFiltrosListado(query, usuario, filtros) {
+  const where = {};
+
+  if (filtros.estadoId) {
+    where.estadoId = filtros.estadoId;
+  } else if (query.estado) {
+    where.estado = { nombre: String(query.estado).toLowerCase().trim() };
+  }
+
+  if (filtros.prioridadId) {
+    where.prioridadId = filtros.prioridadId;
+  } else if (query.prioridad) {
+    where.prioridad = { nombre: String(query.prioridad).toLowerCase().trim() };
+  }
+
+  if (filtros.categoriaId) where.categoriaId = filtros.categoriaId;
+  if (filtros.clienteId) where.clienteId = filtros.clienteId;
+
+  if (filtros.tecnicoId) {
+    where.asignaciones = {
+      some: { activa: true, tecnicoId: filtros.tecnicoId },
+    };
+  }
+
+  if (query.q && String(query.q).trim()) {
+    const texto = String(query.q).trim();
+    where.OR = [
+      { codigo: { contains: texto, mode: 'insensitive' } },
+      { descripcion: { contains: texto, mode: 'insensitive' } },
+      { equipoAfectado: { contains: texto, mode: 'insensitive' } },
+    ];
+  }
+
+  if (filtros.fechaDesde || filtros.fechaHasta) {
+    where.creadaEn = {};
+    if (filtros.fechaDesde) where.creadaEn.gte = filtros.fechaDesde;
+    if (filtros.fechaHasta) where.creadaEn.lte = filtros.fechaHasta;
+  }
+
+  if (query.vencidas === 'true') {
+    where.fechaLimite = { lt: new Date() };
+    where.estado = { ...(where.estado || {}), esFinal: false };
+  }
+
+  if (query.porVencer === 'true') {
+    const ahora = new Date();
+    const limite = new Date(ahora.getTime() + 4 * 60 * 60 * 1000);
+    where.fechaLimite = { gt: ahora, lte: limite };
+    where.estado = { ...(where.estado || {}), esFinal: false };
+  }
+
+  if (usuario?.rol === 'cliente') {
+    where.clienteId = Number(usuario.clienteId);
+  } else if (usuario?.rol === 'tecnico') {
+    where.asignaciones = {
+      some: {
+        activa: true,
+        ...(usuario.tecnicoId
+          ? { tecnicoId: Number(usuario.tecnicoId) }
+          : { tecnico: { usuarioId: Number(usuario.id) } }),
+      },
+    };
+  }
+
+  return where;
+}
+
 const solicitudService = {
   calcularFechaLimite,
   calcularIndicadoresPlazo,
@@ -215,6 +328,11 @@ const solicitudService = {
 
   // ── POST /api/solicitudes — Crear solicitud + primer historial en transacción
   async crear(datos, usuario) {
+    const rol = String(usuario?.rol || '').toLowerCase();
+    if (!['administrador', 'coordinador', 'cliente'].includes(rol)) {
+      throw crearError(403, 'No tienes permiso para registrar solicitudes', 'SIN_PERMISO');
+    }
+
     const {
       categoriaId,
       prioridadId,
@@ -234,7 +352,18 @@ const solicitudService = {
       throw crearError(422, 'prioridadId (o prioridad) es obligatorio');
     }
 
-    const clienteIdFinal = Number(usuario?.clienteId || clienteIdBody);
+    let clienteIdFinal;
+    if (rol === 'cliente') {
+      clienteIdFinal = Number(usuario?.clienteId);
+      if (!clienteIdFinal) {
+        throw crearError(403, 'El usuario cliente no tiene un cliente asociado', 'SIN_PERMISO');
+      }
+      if (clienteIdBody !== undefined && Number(clienteIdBody) !== clienteIdFinal) {
+        throw crearError(403, 'No puedes registrar solicitudes para otro cliente', 'SIN_PERMISO');
+      }
+    } else {
+      clienteIdFinal = Number(clienteIdBody);
+    }
     if (!clienteIdFinal) {
       throw crearError(422, 'clienteId es obligatorio para registrar la solicitud');
     }
@@ -244,59 +373,65 @@ const solicitudService = {
       throw crearError(422, 'usuarioId / creadaPorId es obligatorio');
     }
 
-    const solicitudCreada = await prisma.$transaction(async (tx) => {
-      const prioridadObj  = await resolverPrioridad({ prioridadId, prioridad }, tx);
-      const estadoInicial = await resolverEstado('registrada', tx);
+    let solicitudCreada;
+    for (let intento = 1; intento <= MAX_INTENTOS_CREACION_SOLICITUD; intento++) {
+      try {
+        solicitudCreada = await solicitudRepository.enTransaccion(async (tx) => {
+          const prioridadObj  = await resolverPrioridad({ prioridadId, prioridad }, tx);
+          const estadoInicial = await resolverEstado('registrada', tx);
 
-      const [categoriaExiste, sedeExiste] = await Promise.all([
-        tx.categoriaServicio.findUnique({ where: { id: Number(categoriaId) } }),
-        tx.sede.findUnique({ where: { id: Number(sedeId) } }),
-      ]);
-      if (!categoriaExiste || !categoriaExiste.activa) {
-        throw crearError(422, 'La categoría de servicio no existe o está inactiva');
+          const [categoriaExiste, sedeExiste] = await Promise.all([
+            solicitudRepository.buscarCategoriaServicio(categoriaId, tx),
+            solicitudRepository.buscarSede(sedeId, tx),
+          ]);
+          if (!categoriaExiste || !categoriaExiste.activa) {
+            throw crearError(422, 'La categoría de servicio no existe o está inactiva');
+          }
+          if (!sedeExiste || !sedeExiste.activa) {
+            throw crearError(422, 'La sede indicada no existe o está inactiva');
+          }
+          if (sedeExiste.clienteId !== clienteIdFinal) {
+            throw crearError(422, 'La sede seleccionada no pertenece al cliente');
+          }
+
+          const codigo      = await generarCodigo(tx);
+          const fechaLimite = calcularFechaLimite(prioridadObj.plazoHoras);
+
+          const nueva = await solicitudRepository.crearConRelacionesRegistro({
+            codigo,
+            clienteId:      clienteIdFinal,
+            sedeId:         Number(sedeId),
+            categoriaId:    Number(categoriaId),
+            prioridadId:    prioridadObj.id,
+            estadoId:       estadoInicial.id,
+            creadaPorId:    creadaPorIdFinal,
+            descripcion:    String(descripcion).trim(),
+            equipoAfectado: equipoAfectado ? String(equipoAfectado).trim() : null,
+            fechaLimite,
+          }, tx);
+
+          await historialRepository.crear({
+            solicitudId:      nueva.id,
+            estadoAnteriorId: null,
+            estadoNuevoId:    estadoInicial.id,
+            usuarioId:        creadaPorIdFinal,
+            comentario:       'Solicitud registrada en el sistema',
+          }, tx);
+
+          return nueva;
+        });
+        break;
+      } catch (error) {
+        if (!esColisionCodigoSolicitud(error)) throw error;
+        if (intento === MAX_INTENTOS_CREACION_SOLICITUD) {
+          throw crearError(
+            409,
+            'No se pudo asignar un código único después de varios intentos. Vuelve a registrar la solicitud.',
+            'CONFLICTO_CODIGO'
+          );
+        }
       }
-      if (!sedeExiste || !sedeExiste.activa) {
-        throw crearError(422, 'La sede indicada no existe o está inactiva');
-      }
-      if (sedeExiste.clienteId !== clienteIdFinal) {
-        throw crearError(422, 'La sede seleccionada no pertenece al cliente');
-      }
-
-      const codigo      = await generarCodigo(tx);
-      const fechaLimite = calcularFechaLimite(prioridadObj.plazoHoras);
-
-      const nueva = await tx.solicitud.create({
-        data: {
-          codigo,
-          clienteId:      clienteIdFinal,
-          sedeId:         Number(sedeId),
-          categoriaId:    Number(categoriaId),
-          prioridadId:    prioridadObj.id,
-          estadoId:       estadoInicial.id,
-          creadaPorId:    creadaPorIdFinal,
-          descripcion:    String(descripcion).trim(),
-          equipoAfectado: equipoAfectado ? String(equipoAfectado).trim() : null,
-          fechaLimite,
-        },
-        include: {
-          cliente:   { select: { id: true, razonSocial: true, usuarioId: true } },
-          sede:      { select: { id: true, nombre: true } },
-          categoria: { select: { id: true, nombre: true, especialidadId: true } },
-          prioridad: { select: { id: true, nombre: true, plazoHoras: true } },
-          estado:    { select: { id: true, nombre: true, esFinal: true } },
-        },
-      });
-
-      await historialRepository.crear({
-        solicitudId:      nueva.id,
-        estadoAnteriorId: null,
-        estadoNuevoId:    estadoInicial.id,
-        usuarioId:        creadaPorIdFinal,
-        comentario:       'Solicitud registrada en el sistema',
-      }, tx);
-
-      return nueva;
-    });
+    }
 
     await notificacionService.notificarCambioSolicitud({
       solicitudId: solicitudCreada.id,
@@ -330,104 +465,13 @@ const solicitudService = {
 
   // ── GET /api/solicitudes — Listado paginado y filtrado (incluye q y tecnicoId)
   async listar(query, usuario) {
-    const {
-      page = query.pagina || 1,
-      limit = query.limite || 20,
-      estado,
-      estadoId,
-      prioridad,
-      prioridadId,
-      categoriaId,
-      clienteId,
-      tecnicoId,
-      fechaDesde = query.desde,
-      fechaHasta = query.hasta,
-      vencidas,
-      porVencer,
-      q,
-    } = query;
-
-    const pageValidada = validarEnteroPositivo(page, 'page');
-    const limitValidado = validarEnteroPositivo(limit, 'limit', undefined, LIMITE_MAXIMO_PAGINACION);
-    const estadoIdValidado = validarIdFiltro(estadoId, 'estadoId');
-    const prioridadIdValidado = validarIdFiltro(prioridadId, 'prioridadId');
-    const categoriaIdValidado = validarIdFiltro(categoriaId, 'categoriaId');
-    const clienteIdValidado = validarIdFiltro(clienteId, 'clienteId');
-    const tecnicoIdValidado = validarIdFiltro(tecnicoId, 'tecnicoId');
-    const fechaDesdeValidada = validarFechaConsulta(fechaDesde, 'desde');
-    const fechaHastaValidada = validarFechaConsulta(fechaHasta, 'hasta');
-
-    if (fechaDesdeValidada && fechaHastaValidada && fechaDesdeValidada > fechaHastaValidada) {
-      throw crearError(400, 'desde no puede ser posterior a hasta', 'VALIDACION_FALLIDA');
-    }
-
-    const where = {};
-
-    if (estadoIdValidado) {
-      where.estadoId = estadoIdValidado;
-    } else if (estado) {
-      where.estado = { nombre: String(estado).toLowerCase().trim() };
-    }
-
-    if (prioridadIdValidado) {
-      where.prioridadId = prioridadIdValidado;
-    } else if (prioridad) {
-      where.prioridad = { nombre: String(prioridad).toLowerCase().trim() };
-    }
-
-    if (categoriaIdValidado) where.categoriaId = categoriaIdValidado;
-    if (clienteIdValidado)   where.clienteId   = clienteIdValidado;
-
-    if (tecnicoIdValidado) {
-      where.asignaciones = {
-        some: { activa: true, tecnicoId: tecnicoIdValidado },
-      };
-    }
-
-    if (q && String(q).trim()) {
-      const texto = String(q).trim();
-      where.OR = [
-        { codigo: { contains: texto, mode: 'insensitive' } },
-        { descripcion: { contains: texto, mode: 'insensitive' } },
-        { equipoAfectado: { contains: texto, mode: 'insensitive' } },
-      ];
-    }
-
-    if (fechaDesdeValidada || fechaHastaValidada) {
-      where.creadaEn = {};
-      if (fechaDesdeValidada) where.creadaEn.gte = fechaDesdeValidada;
-      if (fechaHastaValidada) where.creadaEn.lte = fechaHastaValidada;
-    }
-
-    if (vencidas === 'true') {
-      where.fechaLimite = { lt: new Date() };
-      where.estado = { ...(where.estado || {}), esFinal: false };
-    }
-
-    if (porVencer === 'true') {
-      const ahora  = new Date();
-      const limite = new Date(ahora.getTime() + 4 * 60 * 60 * 1000);
-      where.fechaLimite = { gt: ahora, lte: limite };
-      where.estado = { ...(where.estado || {}), esFinal: false };
-    }
-
-    if (usuario?.rol === 'cliente') {
-      where.clienteId = Number(usuario.clienteId);
-    } else if (usuario?.rol === 'tecnico') {
-      where.asignaciones = {
-        some: {
-          activa: true,
-          ...(usuario.tecnicoId
-            ? { tecnicoId: Number(usuario.tecnicoId) }
-            : { tecnico: { usuarioId: Number(usuario.id) } }),
-        },
-      };
-    }
+    const filtros = validarParametrosListado(query);
+    const where = construirFiltrosListado(query, usuario, filtros);
 
     const resultado = await solicitudRepository.listar({
       where,
-      page: pageValidada,
-      limit: limitValidado,
+      page: filtros.page,
+      limit: filtros.limit,
     });
 
     return {
@@ -450,7 +494,6 @@ const solicitudService = {
 
     const indPlazo = calcularIndicadoresPlazo(solicitud);
     const rol = String(usuario?.rol || '').toLowerCase();
-
     if (rol === 'tecnico') {
       const asignada = solicitud.asignaciones.some(
         (a) => a.activa && (a.tecnicoId === Number(usuario.tecnicoId) || a.tecnico?.usuarioId === Number(usuario.id))
@@ -498,6 +541,16 @@ const solicitudService = {
       );
     }
 
+    const permitidasPorRol =
+      rol === 'tecnico'
+        ? TRANSICIONES_TECNICO[estadoActualNombre] || []
+        : ['administrador', 'coordinador'].includes(rol)
+          ? permitidos
+          : [];
+    if (!permitidasPorRol.includes(destinoNombre)) {
+      throw crearError(403, 'Tu rol no está autorizado para realizar esta transición', 'SIN_PERMISO');
+    }
+
     // Control de cierre en solicitudes vencidas bloqueadas: requiere autorización de continuidad previa
     if (destinoNombre === 'cerrada' && indPlazo.bloqueadaPorVencimiento) {
       throw crearError(
@@ -515,26 +568,22 @@ const solicitudService = {
 
     const usuarioAccionId = Number(usuario?.id || solicitud.creadaPorId);
 
-    const actualizada = await prisma.$transaction(async (tx) => {
+    const actualizada = await solicitudRepository.enTransaccion(async (tx) => {
       // Compare-and-set: no aplicar una transición si otra petición ya cambió
       // el estado leído y validado arriba.
-      const resultadoActualizacion = await tx.solicitud.updateMany({
-        where: {
-          id: Number(id),
-          estadoId: solicitud.estadoId,
-        },
-        data: {
+      const resultadoActualizacion = await solicitudRepository.actualizarEstadoCondicional(
+        id,
+        solicitud.estadoId,
+        {
           estadoId: estadoDestinoObj.id,
           ...(resolucion?.trim() && { resolucion: resolucion.trim() }),
           ...(destinoNombre === 'cerrada' && { cerradaEn: new Date() }),
         },
-      });
+        tx
+      );
 
       if (resultadoActualizacion.count !== 1) {
-        const solicitudExistente = await tx.solicitud.findUnique({
-          where: { id: Number(id) },
-          select: { id: true },
-        });
+        const solicitudExistente = await solicitudRepository.buscarId(id, tx);
         if (!solicitudExistente) {
           throw crearError(404, 'Solicitud no encontrada', 'NO_ENCONTRADO');
         }
@@ -545,16 +594,7 @@ const solicitudService = {
         );
       }
 
-      const sol = await tx.solicitud.findUnique({
-        where: { id: Number(id) },
-        include: {
-          cliente:   { select: { id: true, razonSocial: true } },
-          sede:      { select: { id: true, nombre: true } },
-          categoria: { select: { id: true, nombre: true } },
-          prioridad: { select: { id: true, nombre: true, plazoHoras: true } },
-          estado:    { select: { id: true, nombre: true, esFinal: true } },
-        },
-      });
+      const sol = await solicitudRepository.buscarParaRespuestaCambioEstado(id, tx);
 
       if (!sol) throw crearError(404, 'Solicitud no encontrada', 'NO_ENCONTRADO');
 
@@ -684,38 +724,56 @@ const solicitudService = {
       throw crearError(422, 'La justificación es obligatoria para autorizar la continuidad', 'JUSTIFICACION_REQUERIDA');
     }
 
-    const usuarioAccionId = Number(usuario?.id || solicitud.creadaPorId);
-    const extensionNum = horasExtension !== undefined && horasExtension !== '' ? Number(horasExtension) : 0;
-    const nuevaFechaLimite =
-      !Number.isNaN(extensionNum) && extensionNum > 0
-        ? calcularFechaLimite(extensionNum, new Date())
-        : solicitud.fechaLimite;
+    const plazo = calcularIndicadoresPlazo(solicitud);
+    if (!plazo.vencida || !plazo.bloqueadaPorVencimiento) {
+      throw crearError(
+        409,
+        'Solo se puede autorizar continuidad cuando la solicitud está vencida y bloqueada por SLA',
+        'CONTINUIDAD_NO_REQUERIDA'
+      );
+    }
 
-    const actualizada = await prisma.$transaction(async (tx) => {
-      const sol = await tx.solicitud.update({
-        where: { id: Number(id) },
-        data: {
-          continuidadAutorizadaEn: new Date(),
+    const usuarioAccionId = Number(usuario?.id || solicitud.creadaPorId);
+    let extensionNum;
+    if (horasExtension !== undefined) {
+      if (typeof horasExtension !== 'number' || !Number.isFinite(horasExtension) || horasExtension <= 0) {
+        throw crearError(422, 'Las horas de extensión deben ser un número finito mayor que cero', 'EXTENSION_INVALIDA');
+      }
+      extensionNum = horasExtension;
+    }
+
+    const fechaAutorizacion = new Date();
+    const nuevaFechaLimite = extensionNum === undefined
+      ? undefined
+      : new Date(fechaAutorizacion.getTime() + extensionNum * 60 * 60 * 1000);
+    if (nuevaFechaLimite && !Number.isFinite(nuevaFechaLimite.getTime())) {
+      throw crearError(422, 'Las horas de extensión exceden el rango de fecha permitido', 'EXTENSION_INVALIDA');
+    }
+
+    const actualizada = await solicitudRepository.enTransaccion(async (tx) => {
+      const sol = await solicitudRepository.actualizarContinuidad(id, {
+        estadoId: solicitud.estadoId,
+        fechaAutorizacion,
+      }, {
+          continuidadAutorizadaEn: fechaAutorizacion,
           continuidadAutorizadaPorId: usuarioAccionId,
           continuidadJustificacion: textoJustificacion,
-          ...(extensionNum > 0 ? { fechaLimite: nuevaFechaLimite } : {}),
-        },
-        include: {
-          cliente: { select: { id: true, razonSocial: true, usuarioId: true } },
-          sede: { select: { id: true, nombre: true, ciudad: true } },
-          categoria: { select: { id: true, nombre: true, especialidadId: true, especialidad: { select: { id: true, nombre: true } } } },
-          prioridad: { select: { id: true, nombre: true, plazoHoras: true } },
-          estado: { select: { id: true, nombre: true, esFinal: true } },
-          continuidadAutorizadaPor: { select: { id: true, nombre: true } },
-        },
-      });
+          ...(nuevaFechaLimite ? { fechaLimite: nuevaFechaLimite } : {}),
+      }, tx);
+      if (!sol) {
+        throw crearError(
+          409,
+          'La solicitud dejó de estar vencida y bloqueada antes de autorizar la continuidad',
+          'CONTINUIDAD_NO_REQUERIDA'
+        );
+      }
 
       await historialRepository.crear({
         solicitudId: Number(id),
         estadoAnteriorId: solicitud.estadoId,
         estadoNuevoId: solicitud.estadoId,
         usuarioId: usuarioAccionId,
-        comentario: `[AUTORIZACIÓN DE CONTINUIDAD SLA] (${rol}): ${textoJustificacion}${extensionNum > 0 ? ` | Extensión concedida: +${extensionNum}h` : ''}`,
+        comentario: `[AUTORIZACIÓN DE CONTINUIDAD SLA] (${rol}): ${textoJustificacion}${extensionNum !== undefined ? ` | Extensión concedida: +${extensionNum}h` : ''}`,
       }, tx);
 
       return sol;
@@ -777,31 +835,39 @@ const solicitudService = {
 
     const usuarioId = Number(usuario.id);
 
-    const peticion = await prisma.$transaction(async (tx) => {
-      const creada = await tx.solicitudReapertura.create({
-        data: {
+    let peticion;
+    try {
+      peticion = await prisma.$transaction(async (tx) => {
+        const creada = await tx.solicitudReapertura.create({
+          data: {
+            solicitudId: Number(id),
+            solicitadaPorId: usuarioId,
+            motivo: motivoLimpio,
+            descripcion: descLimpia,
+            estado: 'pendiente',
+          },
+          include: {
+            solicitadaPor: { select: { id: true, nombre: true, correo: true } },
+            solicitud: { select: { id: true, codigo: true } },
+          },
+        });
+
+        await historialRepository.crear({
           solicitudId: Number(id),
-          solicitadaPorId: usuarioId,
-          motivo: motivoLimpio,
-          descripcion: descLimpia,
-          estado: 'pendiente',
-        },
-        include: {
-          solicitadaPor: { select: { id: true, nombre: true, correo: true } },
-          solicitud: { select: { id: true, codigo: true } },
-        },
+          estadoAnteriorId: solicitud.estadoId,
+          estadoNuevoId: solicitud.estadoId,
+          usuarioId,
+          comentario: `[PETICIÓN DE REAPERTURA - CLIENTE] Motivo: ${motivoLimpio} — Detalle: ${descLimpia}`,
+        }, tx);
+
+        return creada;
       });
-
-      await historialRepository.crear({
-        solicitudId: Number(id),
-        estadoAnteriorId: solicitud.estadoId,
-        estadoNuevoId: solicitud.estadoId,
-        usuarioId,
-        comentario: `[PETICIÓN DE REAPERTURA - CLIENTE] Motivo: ${motivoLimpio} — Detalle: ${descLimpia}`,
-      }, tx);
-
-      return creada;
-    });
+    } catch (error) {
+      if (error.code === 'P2002') {
+        throw crearError(409, 'Ya existe una petición de reapertura pendiente de revisión para esta solicitud', 'CONFLICTO');
+      }
+      throw error;
+    }
 
     // Notificar únicamente a Administradores y Coordinadores autorizados
     let autorizadoresIds = [];
@@ -917,14 +983,21 @@ const solicitudService = {
     const estadoEnProceso = decisionNorm === 'aprobar' ? await resolverEstado('en_proceso') : null;
 
     const resultado = await prisma.$transaction(async (tx) => {
-      const petActualizada = await tx.solicitudReapertura.update({
-        where: { id: Number(peticionId) },
+      const cambioPeticion = await tx.solicitudReapertura.updateMany({
+        where: { id: Number(peticionId), estado: 'pendiente' },
         data: {
           estado: decisionNorm === 'aprobar' ? 'aprobada' : 'rechazada',
           evaluadaPorId: usuarioAccionId,
           justificacionEvaluacion: textoJustificacion,
           evaluadaEn: new Date(),
         },
+      });
+      if (cambioPeticion.count !== 1) {
+        throw crearError(409, 'La petición ya fue evaluada por otro usuario', 'CONFLICTO');
+      }
+
+      const petActualizada = await tx.solicitudReapertura.findUnique({
+        where: { id: Number(peticionId) },
         include: {
           solicitadaPor: { select: { id: true, nombre: true, correo: true } },
           evaluadaPor: { select: { id: true, nombre: true } },
@@ -932,8 +1005,8 @@ const solicitudService = {
       });
 
       if (decisionNorm === 'aprobar') {
-        await tx.solicitud.update({
-          where: { id: solicitud.id },
+        const cambioSolicitud = await tx.solicitud.updateMany({
+          where: { id: solicitud.id, estadoId: solicitud.estadoId },
           data: {
             estadoId: estadoEnProceso.id,
             cerradaEn: null,
@@ -942,6 +1015,9 @@ const solicitudService = {
             continuidadJustificacion: `Reapertura aprobada: ${textoJustificacion}`,
           },
         });
+        if (cambioSolicitud.count !== 1) {
+          throw crearError(409, 'La solicitud cambió mientras se evaluaba la petición de reapertura', 'CONFLICTO');
+        }
 
         await historialRepository.crear({
           solicitudId: solicitud.id,

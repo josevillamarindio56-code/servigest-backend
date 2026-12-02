@@ -73,13 +73,32 @@ const solicitudController = {
         });
       }
 
+      let reabrirNormalizado = false;
+      if (typeof reabrir === 'boolean') {
+        reabrirNormalizado = reabrir;
+      } else if (typeof reabrir === 'string') {
+        const valorReapertura = reabrir.trim().toLowerCase();
+        if (valorReapertura === 'true') reabrirNormalizado = true;
+        else if (valorReapertura !== 'false') {
+          return res.status(422).json({
+            data: null,
+            error: { message: 'El campo reabrir debe ser booleano o la cadena "true"/"false"' },
+          });
+        }
+      } else if (reabrir !== undefined) {
+        return res.status(422).json({
+          data: null,
+          error: { message: 'El campo reabrir debe ser booleano o la cadena "true"/"false"' },
+        });
+      }
+
       const solicitud = await solicitudService.cambiarEstado(
         req.params.id,
         {
           estadoNuevoNombre: estadoDestino,
           resolucion,
           comentario: comentario || nota,
-          reabrir: Boolean(reabrir),
+          reabrir: reabrirNormalizado,
         },
         usuario
       );

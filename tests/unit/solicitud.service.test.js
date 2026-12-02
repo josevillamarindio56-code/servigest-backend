@@ -17,6 +17,50 @@ let solicitudActual = null;
 let estadoConcurrenteAntesDeActualizar = null;
 const historialCreado = [];
 let listadoCapturado = null;
+let ultimaSolicitudCodigo = null;
+let totalSolicitudesFake = 0;
+const codigosExistentes = new Set();
+let colisionesCodigoSimuladas = 0;
+let intentosInsercionSolicitud = 0;
+let prioridadFake = { id: 2, nombre: 'media', plazoHoras: 24 };
+let categoriaFake = { id: 3, nombre: 'Hardware', activa: true, especialidadId: 1 };
+let sedeFake = { id: 4, nombre: 'Matriz', clienteId: 1, activa: true };
+let transaccionActiva = false;
+let transaccionesIniciadas = 0;
+let actualizacionesCondicionales = 0;
+let solicitudCreadaTx = null;
+let txActualizacionEstado = null;
+let txHistorialUltimo = null;
+let txActualizacionContinuidad = null;
+let notificacionDuranteTransaccion = null;
+let concurrenciaContinuidadAntesActualizar = false;
+
+function restablecerDatosDePrueba() {
+  solicitudActual = null;
+  peticionActual = null;
+  estadoConcurrenteAntesDeActualizar = null;
+  historialCreado.length = 0;
+  listadoCapturado = null;
+  ultimaSolicitudCodigo = null;
+  totalSolicitudesFake = 0;
+  codigosExistentes.clear();
+  colisionesCodigoSimuladas = 0;
+  intentosInsercionSolicitud = 0;
+  prioridadFake = { id: 2, nombre: 'media', plazoHoras: 24 };
+  categoriaFake = { id: 3, nombre: 'Hardware', activa: true, especialidadId: 1 };
+  sedeFake = { id: 4, nombre: 'Matriz', clienteId: 1, activa: true };
+  transaccionActiva = false;
+  transaccionesIniciadas = 0;
+  actualizacionesCondicionales = 0;
+  solicitudCreadaTx = null;
+  txActualizacionEstado = null;
+  txHistorialUltimo = null;
+  txActualizacionContinuidad = null;
+  notificacionDuranteTransaccion = null;
+  concurrenciaContinuidadAntesActualizar = false;
+}
+
+test.beforeEach(restablecerDatosDePrueba);
 
 const nombreEstadoPorId = (id) => Object.keys(ESTADOS).find((nombre) => ESTADOS[nombre] === id);
 const estadoPorId = (id) => {
@@ -49,6 +93,13 @@ const prismaFalso = {
     update: async ({ where, data }) => {
       peticionActual = { ...peticionActual, ...data, id: where.id };
       return peticionActual;
+    },
+    updateMany: async ({ where, data }) => {
+      if (!peticionActual || peticionActual.id !== where.id || peticionActual.estado !== where.estado) {
+        return { count: 0 };
+      }
+      peticionActual = { ...peticionActual, ...data };
+      return { count: 1 };
     },
   },
   usuario: {
@@ -88,6 +139,72 @@ const prismaFalso = {
 };
 
 const repoSolicitudFalso = {
+  enTransaccion: async (fn) => {
+    const tx = { id: Symbol('tx') };
+    transaccionesIniciadas++;
+    transaccionActiva = true;
+    try { return await fn(tx); }
+    finally { transaccionActiva = false; }
+  },
+  buscarUltimoCodigo: async () => ultimaSolicitudCodigo,
+  contarTotal: async () => totalSolicitudesFake,
+  existeCodigo: async (codigo) => codigosExistentes.has(codigo),
+  buscarEstado: async (where) => {
+    if (where.id !== undefined) return estadoPorId(where.id);
+    return ESTADOS[where.nombre] ? estadoPorId(ESTADOS[where.nombre]) : null;
+  },
+  buscarPrioridad: async () => prioridadFake,
+  buscarCategoriaServicio: async (id) => categoriaFake?.id === Number(id) ? categoriaFake : null,
+  buscarSede: async (id) => sedeFake?.id === Number(id) ? sedeFake : null,
+  crearConRelacionesRegistro: async (data, tx) => {
+    intentosInsercionSolicitud++;
+    if (colisionesCodigoSimuladas > 0 || codigosExistentes.has(data.codigo)) {
+      if (colisionesCodigoSimuladas > 0) colisionesCodigoSimuladas--;
+      codigosExistentes.add(data.codigo);
+      const error = new Error('Unique constraint failed on codigo');
+      error.code = 'P2002';
+      error.meta = { target: ['codigo'] };
+      throw error;
+    }
+    solicitudCreadaTx = tx;
+    const nueva = {
+      id: 101,
+      ...data,
+      cliente: { id: data.clienteId, usuarioId: 20 },
+      sede: sedeFake,
+      categoria: categoriaFake,
+      prioridad: prioridadFake,
+      estado: estadoPorId(data.estadoId),
+      asignaciones: [],
+    };
+    solicitudActual = nueva;
+    codigosExistentes.add(data.codigo);
+    return nueva;
+  },
+  actualizarEstadoCondicional: async (id, estadoId, data, tx) => {
+    actualizacionesCondicionales++;
+    txActualizacionEstado = tx;
+    return prismaFalso.solicitud.updateMany({
+      where: { id: Number(id), estadoId: Number(estadoId) }, data,
+    });
+  },
+  buscarId: async (id) => solicitudActual?.id === Number(id) ? { id: solicitudActual.id } : null,
+  buscarParaRespuestaCambioEstado: async (id) => solicitudActual?.id === Number(id) ? solicitudActual : null,
+  actualizarContinuidad: async (id, condiciones, data, tx) => {
+    txActualizacionContinuidad = tx;
+    if (concurrenciaContinuidadAntesActualizar) {
+      solicitudActual.estadoId = ESTADOS.cerrada;
+      solicitudActual.estado = estadoPorId(ESTADOS.cerrada);
+      concurrenciaContinuidadAntesActualizar = false;
+    }
+    if (
+      solicitudActual.estadoId !== condiciones.estadoId
+      || new Date(solicitudActual.fechaLimite).getTime() >= condiciones.fechaAutorizacion.getTime()
+      || solicitudActual.continuidadAutorizadaEn
+    ) return null;
+    solicitudActual = { ...solicitudActual, ...data, id: Number(id) };
+    return solicitudActual;
+  },
   buscarPorId: async () => solicitudActual,
   listar: async (parametros) => {
     listadoCapturado = parametros;
@@ -95,8 +212,11 @@ const repoSolicitudFalso = {
   },
 };
 const repoHistorialFalso = {
-  crear: async (datos) => { historialCreado.push(datos); return datos; },
+  crear: async (datos, tx) => { historialCreado.push(datos); txHistorialUltimo = tx; return datos; },
   obtenerPorSolicitud: async () => [],
+};
+const notificacionFalsa = {
+  notificarCambioSolicitud: async () => { notificacionDuranteTransaccion = transaccionActiva; },
 };
 
 const inyectar = (ruta, exports) => {
@@ -105,6 +225,7 @@ const inyectar = (ruta, exports) => {
 inyectar('config/db.js', prismaFalso);
 inyectar('repositories/solicitud.repository.js', repoSolicitudFalso);
 inyectar('repositories/historial.repository.js', repoHistorialFalso);
+inyectar('services/notificacion.service.js', notificacionFalsa);
 
 const service = require(abs('services/solicitud.service.js'));
 
@@ -125,6 +246,107 @@ const crearSolicitud = (estadoNombre, extra = {}) => ({
 const admin = { id: 1, rol: 'administrador' };
 const rechazaCon = (promesa, status) =>
   assert.rejects(promesa, (e) => { assert.equal(e.status, status, `se esperaba ${status} y fue ${e.status}: ${e.message}`); return true; });
+
+test('Creación: genera código sin colisiones y guarda solicitud e historial en la misma transacción', async () => {
+  const anio = new Date().getFullYear();
+  ultimaSolicitudCodigo = { codigo: `SOL-${anio}-0007` };
+  codigosExistentes.add(`SOL-${anio}-0008`);
+  codigosExistentes.add(`SOL-${anio}-0009`);
+
+  const creada = await service.crear({
+    categoriaId: 3,
+    prioridadId: 2,
+    sedeId: 4,
+    descripcion: '  No enciende  ',
+    equipoAfectado: '  Router  ',
+  }, { id: 20, rol: 'cliente', clienteId: 1 });
+
+  assert.equal(creada.codigo, `SOL-${anio}-0010`);
+  assert.equal(creada.descripcion, 'No enciende');
+  assert.equal(creada.equipoAfectado, 'Router');
+  assert.equal(creada.estado.nombre, 'registrada');
+  assert.ok(creada.fechaLimite instanceof Date);
+  assert.equal(historialCreado.length, 1);
+  assert.equal(historialCreado[0].solicitudId, creada.id);
+  assert.equal(historialCreado[0].estadoAnteriorId, null);
+  assert.equal(historialCreado[0].estadoNuevoId, ESTADOS.registrada);
+  assert.ok(solicitudCreadaTx);
+  assert.equal(txHistorialUltimo, solicitudCreadaTx);
+  assert.equal(notificacionDuranteTransaccion, false);
+});
+
+test('Creación: reintenta cuando la base rechaza un código duplicado', async () => {
+  colisionesCodigoSimuladas = 1;
+  const creada = await service.crear(datosNuevaSolicitud(1), { id: 20, rol: 'cliente', clienteId: 1 });
+
+  assert.equal(intentosInsercionSolicitud, 2);
+  assert.equal(transaccionesIniciadas, 2);
+  assert.equal(historialCreado.length, 1);
+  assert.equal(historialCreado[0].solicitudId, creada.id);
+  assert.ok(codigosExistentes.has(creada.codigo));
+  assert.notEqual(creada.codigo, `SOL-${new Date().getFullYear()}-0001`);
+});
+
+test('Creación: dos solicitudes concurrentes reciben códigos distintos e historiales completos', async () => {
+  const usuario = { id: 20, rol: 'cliente', clienteId: 1 };
+  const [primera, segunda] = await Promise.all([
+    service.crear(datosNuevaSolicitud(1), usuario),
+    service.crear(datosNuevaSolicitud(1), usuario),
+  ]);
+
+  assert.notEqual(primera.codigo, segunda.codigo);
+  assert.equal(historialCreado.length, 2);
+  assert.ok(historialCreado.every((registro) => registro.estadoAnteriorId === null));
+  assert.ok(codigosExistentes.has(primera.codigo));
+  assert.ok(codigosExistentes.has(segunda.codigo));
+});
+
+test('Creación: agotados los reintentos devuelve conflicto y no deja historial parcial', async () => {
+  colisionesCodigoSimuladas = 5;
+  await rechazaCon(
+    service.crear(datosNuevaSolicitud(1), { id: 20, rol: 'cliente', clienteId: 1 }),
+    409
+  );
+
+  assert.equal(intentosInsercionSolicitud, 5);
+  assert.equal(transaccionesIniciadas, 5);
+  assert.equal(historialCreado.length, 0);
+});
+
+const datosNuevaSolicitud = (clienteId) => ({
+  categoriaId: 3,
+  prioridadId: 2,
+  sedeId: 4,
+  descripcion: 'No enciende',
+  clienteId,
+});
+
+test('Creación: rechaza al técnico antes de iniciar la transacción y no registra historial', async () => {
+  await rechazaCon(service.crear(datosNuevaSolicitud(1), { id: 30, rol: 'tecnico', tecnicoId: 1 }), 403);
+  assert.equal(transaccionesIniciadas, 0);
+  assert.equal(historialCreado.length, 0);
+});
+
+test('Creación: el cliente registra únicamente para el cliente asociado a su usuario', async () => {
+  const propia = await service.crear(datosNuevaSolicitud(1), { id: 20, rol: 'cliente', clienteId: 1 });
+  assert.equal(propia.clienteId, 1);
+  assert.equal(historialCreado.length, 1);
+
+  restablecerDatosDePrueba();
+  await rechazaCon(service.crear(datosNuevaSolicitud(2), { id: 20, rol: 'cliente', clienteId: 1 }), 403);
+  assert.equal(transaccionesIniciadas, 0);
+  assert.equal(historialCreado.length, 0);
+});
+
+test('Creación: administrador y coordinador pueden registrar para el cliente indicado', async () => {
+  for (const rol of ['administrador', 'coordinador']) {
+    restablecerDatosDePrueba();
+    sedeFake = { ...sedeFake, clienteId: 2 };
+    const creada = await service.crear(datosNuevaSolicitud(2), { id: 30, rol });
+    assert.equal(creada.clienteId, 2, `rol ${rol}`);
+    assert.equal(historialCreado.length, 1, `rol ${rol}`);
+  }
+});
 
 // ─── Validación de consultas y paginación ─────────────────────────────────
 test('Listado: conserva los valores por defecto y valida page/limit positivos', async () => {
@@ -313,12 +535,12 @@ test('Regla 1: no se puede cerrar sin resolución documentada (422)', async () =
 
 test('Regla 1: se puede cerrar cuando hay resolución y se registra historial', async () => {
   solicitudActual = crearSolicitud('resuelta');
-  historialCreado.length = 0;
   const r = await service.cambiarEstado(1, { estadoNuevoNombre: 'cerrada', resolucion: 'Se reemplazó el equipo' }, admin);
   assert.ok(r);
   assert.equal(historialCreado.length, 1);
   assert.equal(historialCreado[0].estadoAnteriorId, ESTADOS.resuelta);
   assert.equal(historialCreado[0].estadoNuevoId, ESTADOS.cerrada);
+  assert.equal(txHistorialUltimo, txActualizacionEstado);
 });
 
 // ─── Regla 2: el técnico solo modifica solicitudes asignadas a él ─────────
@@ -327,6 +549,9 @@ test('Regla 2: un técnico no asignado no puede modificar la solicitud (403)', a
     asignaciones: [{ activa: true, tecnicoId: 99, tecnico: { usuarioId: 50 } }],
   });
   await rechazaCon(service.cambiarEstado(1, { estadoNuevoNombre: 'en_proceso' }, { id: 4, rol: 'tecnico', tecnicoId: 1 }), 403);
+  assert.equal(actualizacionesCondicionales, 0);
+  assert.equal(historialCreado.length, 0);
+  assert.equal(transaccionesIniciadas, 0);
 });
 
 test('Regla 2: el técnico asignado sí puede modificarla', async () => {
@@ -335,6 +560,67 @@ test('Regla 2: el técnico asignado sí puede modificarla', async () => {
   });
   const r = await service.cambiarEstado(1, { estadoNuevoNombre: 'en_proceso' }, { id: 4, rol: 'tecnico', tecnicoId: 1 });
   assert.ok(r);
+});
+
+test('Autorización: aplica la matriz completa de roles a todas las transiciones', async () => {
+  const transiciones = [
+    ['registrada', 'aprobada'],
+    ['registrada', 'asignada'],
+    ['registrada', 'cancelada'],
+    ['aprobada', 'asignada'],
+    ['aprobada', 'cancelada'],
+    ['asignada', 'en_proceso'],
+    ['asignada', 'pendiente_informacion'],
+    ['asignada', 'cancelada'],
+    ['en_proceso', 'pendiente_informacion'],
+    ['en_proceso', 'resuelta'],
+    ['en_proceso', 'cancelada'],
+    ['pendiente_informacion', 'en_proceso'],
+    ['pendiente_informacion', 'cancelada'],
+    ['resuelta', 'cerrada'],
+    ['resuelta', 'en_proceso'],
+  ];
+  const roles = ['administrador', 'coordinador', 'tecnico'];
+  const transicionesTecnico = new Set([
+    'asignada->en_proceso',
+    'asignada->pendiente_informacion',
+    'en_proceso->pendiente_informacion',
+    'en_proceso->resuelta',
+    'pendiente_informacion->en_proceso',
+  ]);
+
+  for (const [origen, destino] of transiciones) {
+    for (const rol of roles) {
+      restablecerDatosDePrueba();
+      solicitudActual = crearSolicitud(origen, {
+        asignaciones: [{ activa: true, tecnicoId: 1, tecnico: { usuarioId: 4 } }],
+      });
+      const permitido = rol !== 'tecnico' || transicionesTecnico.has(`${origen}->${destino}`);
+      const usuario = { id: rol === 'tecnico' ? 4 : 30, rol, tecnicoId: 1 };
+      const datos = {
+        estadoNuevoNombre: destino,
+        ...(destino === 'cerrada' ? { resolucion: 'Resolución documentada' } : {}),
+      };
+
+      if (permitido) {
+        await service.cambiarEstado(1, datos, usuario);
+        assert.equal(historialCreado.length, 1, `${rol}: ${origen} -> ${destino}`);
+        assert.equal(txHistorialUltimo, txActualizacionEstado);
+      } else {
+        await rechazaCon(service.cambiarEstado(1, datos, usuario), 403);
+        assert.equal(historialCreado.length, 0, `${rol}: ${origen} -> ${destino}`);
+        assert.equal(actualizacionesCondicionales, 0, `${rol}: ${origen} -> ${destino}`);
+      }
+    }
+  }
+});
+
+test('Autorización: rechaza roles desconocidos sin iniciar transacción ni registrar historial', async () => {
+  solicitudActual = crearSolicitud('registrada');
+  await rechazaCon(service.cambiarEstado(1, { estadoNuevoNombre: 'aprobada' }, { id: 8, rol: 'observador' }), 403);
+  assert.equal(transaccionesIniciadas, 0);
+  assert.equal(actualizacionesCondicionales, 0);
+  assert.equal(historialCreado.length, 0);
 });
 
 // ─── Regla 3: el cliente solo consulta sus propios registros ──────────────
@@ -353,6 +639,9 @@ test('Regla 3: el cliente sí ve su propia solicitud', async () => {
 test('Regla 3: un cliente no puede cambiar estados (403)', async () => {
   solicitudActual = crearSolicitud('registrada', { clienteId: 1 });
   await rechazaCon(service.cambiarEstado(1, { estadoNuevoNombre: 'aprobada' }, { id: 2, rol: 'cliente', clienteId: 1 }), 403);
+  assert.equal(actualizacionesCondicionales, 0);
+  assert.equal(historialCreado.length, 0);
+  assert.equal(transaccionesIniciadas, 0);
 });
 
 // ─── Regla 4: transiciones de estado válidas / cerrada no retrocede ───────
@@ -365,7 +654,6 @@ test('Regla 4: una transición inválida se rechaza (409)', async () => {
 test('Regla 8: rechaza la transición si el estado cambió concurrentemente y no agrega historial obsoleto', async () => {
   solicitudActual = crearSolicitud('registrada');
   estadoConcurrenteAntesDeActualizar = 'aprobada';
-  historialCreado.length = 0;
 
   await rechazaCon(service.cambiarEstado(1, { estadoNuevoNombre: 'cancelada' }, admin), 409);
 
@@ -431,7 +719,6 @@ test('Regla 6: cumplimiento al cerrar depende de si se cerró a tiempo', () => {
 // ─── Semana 2: Reapertura autorizada de solicitudes cerradas (I1 & I2) ────
 test('Semana 2 (Reapertura): coordinador o administrador puede reabrir una solicitud cerrada con comentario obligatorio', async () => {
   solicitudActual = crearSolicitud('cerrada');
-  historialCreado.length = 0;
 
   const r = await service.reabrir(1, { comentario: 'Falla recurrente reportada por el cliente' }, { id: 2, rol: 'coordinador' });
   assert.ok(r);
@@ -439,6 +726,21 @@ test('Semana 2 (Reapertura): coordinador o administrador puede reabrir una solic
   assert.equal(historialCreado[0].estadoAnteriorId, ESTADOS.cerrada);
   assert.equal(historialCreado[0].estadoNuevoId, ESTADOS.en_proceso);
   assert.ok(historialCreado[0].comentario.includes('Reapertura autorizada'));
+});
+
+test('Semana 2 (Reapertura): conserva la derivación desde el cambio de estado genérico', async () => {
+  solicitudActual = crearSolicitud('cerrada');
+  const reabierta = await service.cambiarEstado(
+    1,
+    { estadoNuevoNombre: 'en_proceso', reabrir: true, comentario: 'Atención adicional autorizada' },
+    { id: 2, rol: 'coordinador' }
+  );
+
+  assert.equal(reabierta.estado.nombre, 'en_proceso');
+  assert.equal(historialCreado.length, 1);
+  assert.equal(historialCreado[0].estadoAnteriorId, ESTADOS.cerrada);
+  assert.equal(historialCreado[0].estadoNuevoId, ESTADOS.en_proceso);
+  assert.ok(historialCreado[0].comentario.includes('Atención adicional autorizada'));
 });
 
 test('Semana 2 (Reapertura): rechaza con 422 si falta comentario obligatorio al reabrir', async () => {
@@ -472,9 +774,70 @@ test('SLA Vencido: bloquea al técnico (403) hasta que Coordinador/Admin autoric
   await service.autorizarContinuidad(1, { justificacion: 'Se autoriza continuar reparación en sitio' }, { id: 5, rol: 'coordinador' });
   assert.equal(historialCreado.length, 1);
   assert.ok(historialCreado[0].comentario.includes('AUTORIZACIÓN DE CONTINUIDAD SLA'));
+  assert.ok(txActualizacionContinuidad);
+  assert.equal(txHistorialUltimo, txActualizacionContinuidad);
 
   const res = await service.cambiarEstado(1, { estadoNuevoNombre: 'resuelta', resolucion: 'Reparado tras autorización' }, tec);
   assert.ok(res);
+});
+
+test('Continuidad SLA: solo se autoriza si la solicitud está vencida y bloqueada', async () => {
+  solicitudActual = crearSolicitud('en_proceso', { fechaLimite: new Date(Date.now() + 60 * 60 * 1000) });
+  await rechazaCon(
+    service.autorizarContinuidad(1, { justificacion: 'Aún dentro del plazo' }, admin),
+    409
+  );
+  assert.equal(transaccionesIniciadas, 0);
+  assert.equal(historialCreado.length, 0);
+
+  solicitudActual.fechaLimite = new Date(Date.now() - 60 * 60 * 1000);
+  await service.autorizarContinuidad(1, { justificacion: 'SLA vencido y trabajo pendiente' }, admin);
+  assert.equal(transaccionesIniciadas, 1);
+  assert.equal(historialCreado.length, 1);
+});
+
+test('Continuidad SLA: el repositorio evita autorizar una solicitud que cambió concurrentemente', async () => {
+  solicitudActual = crearSolicitud('en_proceso', { fechaLimite: new Date(Date.now() - 60 * 60 * 1000) });
+  concurrenciaContinuidadAntesActualizar = true;
+  await rechazaCon(
+    service.autorizarContinuidad(1, { justificacion: 'Intento después del cambio' }, admin),
+    409
+  );
+  assert.equal(solicitudActual.estado.nombre, 'cerrada');
+  assert.equal(historialCreado.length, 0);
+});
+
+test('Continuidad SLA: acepta una extensión positiva desde la hora de autorización', async () => {
+  const ahora = new Date();
+  solicitudActual = crearSolicitud('en_proceso', { fechaLimite: new Date(ahora.getTime() - 60 * 60 * 1000) });
+  await service.autorizarContinuidad(
+    1,
+    { justificacion: 'Extensión aprobada', horasExtension: 2.5 },
+    { id: 5, rol: 'coordinador' }
+  );
+  const horasHastaNuevoLimite = (solicitudActual.fechaLimite.getTime() - Date.now()) / 3600000;
+  assert.ok(horasHastaNuevoLimite > 2.49 && horasHastaNuevoLimite <= 2.5);
+  assert.equal(historialCreado.length, 1);
+  assert.equal(txHistorialUltimo, txActualizacionContinuidad);
+});
+
+test('Continuidad SLA: permite omitir la extensión y rechaza valores inválidos', async () => {
+  solicitudActual = crearSolicitud('en_proceso', { fechaLimite: new Date(Date.now() - 60 * 60 * 1000) });
+  const fechaOriginal = solicitudActual.fechaLimite;
+  await service.autorizarContinuidad(1, { justificacion: 'Continuar sin ampliar el plazo' }, admin);
+  assert.equal(solicitudActual.fechaLimite, fechaOriginal);
+
+  for (const horasExtension of [0, -1, '2.5', 'abc', Infinity, NaN, Number.MAX_VALUE, null, '']) {
+    solicitudActual = crearSolicitud('en_proceso', { fechaLimite: new Date(Date.now() - 60 * 60 * 1000) });
+    const transaccionesAntes = transaccionesIniciadas;
+    const historialAntes = historialCreado.length;
+    await rechazaCon(
+      service.autorizarContinuidad(1, { justificacion: 'Extensión inválida', horasExtension }, admin),
+      422
+    );
+    assert.equal(transaccionesIniciadas, transaccionesAntes);
+    assert.equal(historialCreado.length, historialAntes);
+  }
 });
 
 test('Control de cierre: el técnico no puede cerrar formalmente la solicitud (403)', async () => {
@@ -536,4 +899,64 @@ test('Petición de reapertura por Cliente + Aprobación y Rechazo por Coordinado
   );
   assert.equal(aprob.estado, 'aprobada');
   assert.equal(solicitudActual.estado.nombre, 'en_proceso');
+});
+
+test('Reapertura: el índice único se traduce a conflicto y no deja historial parcial', async () => {
+  solicitudActual = crearSolicitud('cerrada', { clienteId: 1 });
+  const crearOriginal = prismaFalso.solicitudReapertura.create;
+  prismaFalso.solicitudReapertura.create = async () => {
+    const error = new Error('unique partial index');
+    error.code = 'P2002';
+    throw error;
+  };
+  try {
+    await rechazaCon(
+      service.solicitarReaperturaCliente(
+        1,
+        { motivo: 'Reincidencia', descripcion: 'Se repitió el problema' },
+        { id: 2, rol: 'cliente', clienteId: 1 }
+      ),
+      409
+    );
+  } finally {
+    prismaFalso.solicitudReapertura.create = crearOriginal;
+  }
+  assert.equal(historialCreado.length, 0);
+});
+
+test('Reapertura: dos evaluaciones concurrentes producen una sola decisión e historial', async () => {
+  solicitudActual = crearSolicitud('cerrada', { clienteId: 1 });
+  const cliente = { id: 2, rol: 'cliente', clienteId: 1 };
+  const coordinador = { id: 5, rol: 'coordinador' };
+  const peticion = await service.solicitarReaperturaCliente(
+    1,
+    { motivo: 'Reincidencia', descripcion: 'El problema apareció de nuevo' },
+    cliente
+  );
+  const historialAntes = historialCreado.length;
+
+  const resultados = await Promise.allSettled([
+    service.evaluarPeticionReapertura(
+      peticion.id,
+      { decision: 'aprobar', justificacion: 'Reingresa a atención' },
+      coordinador
+    ),
+    service.evaluarPeticionReapertura(
+      peticion.id,
+      { decision: 'rechazar', justificacion: 'No procede la cobertura' },
+      coordinador
+    ),
+  ]);
+
+  assert.equal(resultados.filter((r) => r.status === 'fulfilled').length, 1);
+  const rechazadasPorCompetencia = resultados.filter((r) => r.status === 'rejected');
+  assert.equal(rechazadasPorCompetencia.length, 1);
+  assert.equal(rechazadasPorCompetencia[0].reason.status, 409);
+  assert.equal(historialCreado.length, historialAntes + 1);
+  assert.ok(['aprobada', 'rechazada'].includes(peticionActual.estado));
+  assert.equal(txHistorialUltimo, prismaFalso);
+  assert.equal(
+    solicitudActual.estado.nombre,
+    peticionActual.estado === 'aprobada' ? 'en_proceso' : 'cerrada'
+  );
 });
