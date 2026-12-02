@@ -25,6 +25,15 @@ router.patch('/:id/estado', verificarToken, solicitudController.cambiarEstado);
 // POST   /api/solicitudes/:id/reabrir       — Reapertura autorizada de solicitud cerrada (I1)
 router.post('/:id/reabrir', verificarToken, solicitudController.reabrir);
 
+// POST   /api/solicitudes/:id/autorizar-continuidad — Autorizar continuidad de solicitud vencida SLA
+router.post('/:id/autorizar-continuidad', verificarToken, solicitudController.autorizarContinuidad);
+
+// POST   /api/solicitudes/:id/peticiones-reapertura — Petición formal de reapertura por Cliente
+router.post('/:id/peticiones-reapertura', verificarToken, solicitudController.crearPeticionReapertura);
+
+// GET    /api/solicitudes/:id/peticiones-reapertura — Listar peticiones de reapertura de la solicitud
+router.get('/:id/peticiones-reapertura', verificarToken, solicitudController.listarPeticionesPorSolicitud);
+
 // POST   /api/solicitudes/:id/asignaciones  — Asignar o reasignar técnico con justificación (I4)
 router.post('/:id/asignaciones', verificarToken, asignacionController.asignar);
 

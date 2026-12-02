@@ -73,13 +73,32 @@ const solicitudController = {
         });
       }
 
+      let reabrirNormalizado = false;
+      if (typeof reabrir === 'boolean') {
+        reabrirNormalizado = reabrir;
+      } else if (typeof reabrir === 'string') {
+        const valorReapertura = reabrir.trim().toLowerCase();
+        if (valorReapertura === 'true') reabrirNormalizado = true;
+        else if (valorReapertura !== 'false') {
+          return res.status(422).json({
+            data: null,
+            error: { message: 'El campo reabrir debe ser booleano o la cadena "true"/"false"' },
+          });
+        }
+      } else if (reabrir !== undefined) {
+        return res.status(422).json({
+          data: null,
+          error: { message: 'El campo reabrir debe ser booleano o la cadena "true"/"false"' },
+        });
+      }
+
       const solicitud = await solicitudService.cambiarEstado(
         req.params.id,
         {
           estadoNuevoNombre: estadoDestino,
           resolucion,
           comentario: comentario || nota,
-          reabrir: Boolean(reabrir),
+          reabrir: reabrirNormalizado,
         },
         usuario
       );
@@ -95,6 +114,61 @@ const solicitudController = {
       const usuario = obtenerContextoUsuario(req);
       const solicitud = await solicitudService.reabrir(req.params.id, req.body, usuario);
       res.status(200).json({ data: solicitud, error: null });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  // POST /api/solicitudes/:id/autorizar-continuidad
+  async autorizarContinuidad(req, res, next) {
+    try {
+      const usuario = obtenerContextoUsuario(req);
+      const solicitud = await solicitudService.autorizarContinuidad(req.params.id, req.body, usuario);
+      res.status(200).json({ data: solicitud, error: null });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  // POST /api/solicitudes/:id/peticiones-reapertura
+  async crearPeticionReapertura(req, res, next) {
+    try {
+      const usuario = obtenerContextoUsuario(req);
+      const peticion = await solicitudService.solicitarReaperturaCliente(req.params.id, req.body, usuario);
+      res.status(201).json({ data: peticion, error: null });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  // GET /api/solicitudes/:id/peticiones-reapertura
+  async listarPeticionesPorSolicitud(req, res, next) {
+    try {
+      const usuario = obtenerContextoUsuario(req);
+      const peticiones = await solicitudService.listarPeticionesPorSolicitud(req.params.id, usuario);
+      res.status(200).json({ data: peticiones, error: null });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  // GET /api/reaperturas/peticiones
+  async listarPeticionesGeneral(req, res, next) {
+    try {
+      const usuario = obtenerContextoUsuario(req);
+      const peticiones = await solicitudService.listarPeticionesReapertura(req.query, usuario);
+      res.status(200).json({ data: peticiones, error: null });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  // PATCH /api/reaperturas/peticiones/:peticionId/evaluar
+  async evaluarPeticion(req, res, next) {
+    try {
+      const usuario = obtenerContextoUsuario(req);
+      const peticion = await solicitudService.evaluarPeticionReapertura(req.params.peticionId, req.body, usuario);
+      res.status(200).json({ data: peticion, error: null });
     } catch (err) {
       next(err);
     }

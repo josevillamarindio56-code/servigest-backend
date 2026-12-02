@@ -7,6 +7,17 @@ const notificacionService = require('./notificacion.service');
 const { crearError } = require('../middlewares/errorHandler');
 
 const LIMITE_MAXIMO_PAGINACION = 100;
+const MAX_INTENTOS_CREACION_SOLICITUD = 5;
+
+function esColisionCodigoSolicitud(error) {
+  if (error?.code !== 'P2002') return false;
+
+  const objetivo = error.meta?.target;
+  if (objetivo === undefined) return true;
+
+  const campos = Array.isArray(objetivo) ? objetivo : [objetivo];
+  return campos.some((campo) => String(campo).toLowerCase().includes('codigo'));
+}
 
 function validarEnteroPositivo(valor, campo, predeterminado, maximo) {
   if (valor === undefined) return predeterminado;
@@ -144,6 +155,13 @@ function calcularFechaLimite(plazoHoras, fechaBase = new Date()) {
   return fecha;
 }
 
+function formatearHorasMinutos(ms) {
+  const totalMin = Math.max(0, Math.floor(ms / (1000 * 60)));
+  const hh = Math.floor(totalMin / 60);
+  const mm = totalMin % 60;
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
 function calcularIndicadoresPlazo(solicitud) {
   if (!solicitud || !solicitud.fechaLimite) {
     return {
@@ -151,6 +169,9 @@ function calcularIndicadoresPlazo(solicitud) {
       proximaAVencer: false,
       cumplimientoPlazo: null,
       horasRestantes: null,
+      tiempoRestanteHHMM: null,
+      bloqueadaPorVencimiento: false,
+      continuidadAutorizada: Boolean(solicitud?.continuidadAutorizadaEn),
     };
   }
 
@@ -158,6 +179,7 @@ function calcularIndicadoresPlazo(solicitud) {
   const limite = new Date(solicitud.fechaLimite);
   const creada = solicitud.creadaEn ? new Date(solicitud.creadaEn) : ahora;
   const esFinal = solicitud.estado?.esFinal || ['resuelta', 'cerrada', 'cancelada'].includes(solicitud.estado?.nombre);
+  const continuidadAutorizada = Boolean(solicitud.continuidadAutorizadaEn);
 
   const msRestantes = limite.getTime() - ahora.getTime();
   const horasRestantes = Number((msRestantes / (1000 * 60 * 60)).toFixed(2));
@@ -167,8 +189,11 @@ function calcularIndicadoresPlazo(solicitud) {
     return {
       vencida: false,
       proximaAVencer: false,
-      cumplimientoPlazo: fechaCierre <= limite,
+      cumplimientoPlazo: solicitud.estado?.nombre === 'cancelada' ? null : fechaCierre <= limite,
       horasRestantes: 0,
+      tiempoRestanteHHMM: '00:00',
+      bloqueadaPorVencimiento: false,
+      continuidadAutorizada,
     };
   }
 
@@ -176,12 +201,16 @@ function calcularIndicadoresPlazo(solicitud) {
   const plazoTotalMs = Math.max(limite.getTime() - creada.getTime(), 1);
   const porcentajeRestante = msRestantes / plazoTotalMs;
   const proximaAVencer = !vencida && (porcentajeRestante <= 0.2 || msRestantes <= 4 * 60 * 60 * 1000);
+  const bloqueadaPorVencimiento = vencida && !continuidadAutorizada;
 
   return {
     vencida,
     proximaAVencer,
     cumplimientoPlazo: !vencida,
     horasRestantes,
+    tiempoRestanteHHMM: vencida ? '00:00' : formatearHorasMinutos(msRestantes),
+    bloqueadaPorVencimiento,
+    continuidadAutorizada,
   };
 }
 
@@ -344,50 +373,65 @@ const solicitudService = {
       throw crearError(422, 'usuarioId / creadaPorId es obligatorio');
     }
 
-    const solicitudCreada = await solicitudRepository.enTransaccion(async (tx) => {
-      const prioridadObj  = await resolverPrioridad({ prioridadId, prioridad }, tx);
-      const estadoInicial = await resolverEstado('registrada', tx);
+    let solicitudCreada;
+    for (let intento = 1; intento <= MAX_INTENTOS_CREACION_SOLICITUD; intento++) {
+      try {
+        solicitudCreada = await solicitudRepository.enTransaccion(async (tx) => {
+          const prioridadObj  = await resolverPrioridad({ prioridadId, prioridad }, tx);
+          const estadoInicial = await resolverEstado('registrada', tx);
 
-      const [categoriaExiste, sedeExiste] = await Promise.all([
-        solicitudRepository.buscarCategoriaServicio(categoriaId, tx),
-        solicitudRepository.buscarSede(sedeId, tx),
-      ]);
-      if (!categoriaExiste || !categoriaExiste.activa) {
-        throw crearError(422, 'La categoría de servicio no existe o está inactiva');
+          const [categoriaExiste, sedeExiste] = await Promise.all([
+            solicitudRepository.buscarCategoriaServicio(categoriaId, tx),
+            solicitudRepository.buscarSede(sedeId, tx),
+          ]);
+          if (!categoriaExiste || !categoriaExiste.activa) {
+            throw crearError(422, 'La categoría de servicio no existe o está inactiva');
+          }
+          if (!sedeExiste || !sedeExiste.activa) {
+            throw crearError(422, 'La sede indicada no existe o está inactiva');
+          }
+          if (sedeExiste.clienteId !== clienteIdFinal) {
+            throw crearError(422, 'La sede seleccionada no pertenece al cliente');
+          }
+
+          const codigo      = await generarCodigo(tx);
+          const fechaLimite = calcularFechaLimite(prioridadObj.plazoHoras);
+
+          const nueva = await solicitudRepository.crearConRelacionesRegistro({
+            codigo,
+            clienteId:      clienteIdFinal,
+            sedeId:         Number(sedeId),
+            categoriaId:    Number(categoriaId),
+            prioridadId:    prioridadObj.id,
+            estadoId:       estadoInicial.id,
+            creadaPorId:    creadaPorIdFinal,
+            descripcion:    String(descripcion).trim(),
+            equipoAfectado: equipoAfectado ? String(equipoAfectado).trim() : null,
+            fechaLimite,
+          }, tx);
+
+          await historialRepository.crear({
+            solicitudId:      nueva.id,
+            estadoAnteriorId: null,
+            estadoNuevoId:    estadoInicial.id,
+            usuarioId:        creadaPorIdFinal,
+            comentario:       'Solicitud registrada en el sistema',
+          }, tx);
+
+          return nueva;
+        });
+        break;
+      } catch (error) {
+        if (!esColisionCodigoSolicitud(error)) throw error;
+        if (intento === MAX_INTENTOS_CREACION_SOLICITUD) {
+          throw crearError(
+            409,
+            'No se pudo asignar un código único después de varios intentos. Vuelve a registrar la solicitud.',
+            'CONFLICTO_CODIGO'
+          );
+        }
       }
-      if (!sedeExiste || !sedeExiste.activa) {
-        throw crearError(422, 'La sede indicada no existe o está inactiva');
-      }
-      if (sedeExiste.clienteId !== clienteIdFinal) {
-        throw crearError(422, 'La sede seleccionada no pertenece al cliente');
-      }
-
-      const codigo      = await generarCodigo(tx);
-      const fechaLimite = calcularFechaLimite(prioridadObj.plazoHoras);
-
-      const nueva = await solicitudRepository.crearConRelacionesRegistro({
-        codigo,
-        clienteId:      clienteIdFinal,
-        sedeId:         Number(sedeId),
-        categoriaId:    Number(categoriaId),
-        prioridadId:    prioridadObj.id,
-        estadoId:       estadoInicial.id,
-        creadaPorId:    creadaPorIdFinal,
-        descripcion:    String(descripcion).trim(),
-        equipoAfectado: equipoAfectado ? String(equipoAfectado).trim() : null,
-        fechaLimite,
-      }, tx);
-
-      await historialRepository.crear({
-        solicitudId:      nueva.id,
-        estadoAnteriorId: null,
-        estadoNuevoId:    estadoInicial.id,
-        usuarioId:        creadaPorIdFinal,
-        comentario:       'Solicitud registrada en el sistema',
-      }, tx);
-
-      return nueva;
-    });
+    }
 
     await notificacionService.notificarCambioSolicitud({
       solicitudId: solicitudCreada.id,
@@ -448,6 +492,7 @@ const solicitudService = {
       throw crearError(403, 'El rol cliente no está autorizado para cambiar el estado de la solicitud');
     }
 
+    const indPlazo = calcularIndicadoresPlazo(solicitud);
     const rol = String(usuario?.rol || '').toLowerCase();
     if (rol === 'tecnico') {
       const asignada = solicitud.asignaciones.some(
@@ -456,11 +501,27 @@ const solicitudService = {
       if (!asignada) {
         throw crearError(403, 'No tienes permiso para modificar una solicitud que no está asignada a tu cargo');
       }
+      if (indPlazo.bloqueadaPorVencimiento) {
+        throw crearError(
+          403,
+          'Esta solicitud está vencida y bloqueada por incumplimiento de SLA. Debe ser evaluada y autorizada por un Coordinador o Administrador antes de registrar nuevas acciones.',
+          'SOLICITUD_BLOQUEADA_SLA'
+        );
+      }
     }
 
     const estadoActualNombre = solicitud.estado.nombre;
     const estadoDestinoObj   = await resolverEstado(estadoNuevoNombre);
     const destinoNombre      = estadoDestinoObj.nombre;
+
+    // Control formal de cierre: el Técnico no puede cerrar solicitudes directamente
+    if (rol === 'tecnico' && destinoNombre === 'cerrada') {
+      throw crearError(
+        403,
+        'El cierre formal de la solicitud solo puede ser ejecutado por un Coordinador o Administrador.',
+        'SIN_PERMISO'
+      );
+    }
 
     // Si es una solicitud cerrada y se solicita reapertura explícita
     if (estadoActualNombre === 'cerrada' && reabrir === true && destinoNombre === 'en_proceso') {
@@ -488,6 +549,15 @@ const solicitudService = {
           : [];
     if (!permitidasPorRol.includes(destinoNombre)) {
       throw crearError(403, 'Tu rol no está autorizado para realizar esta transición', 'SIN_PERMISO');
+    }
+
+    // Control de cierre en solicitudes vencidas bloqueadas: requiere autorización de continuidad previa
+    if (destinoNombre === 'cerrada' && indPlazo.bloqueadaPorVencimiento) {
+      throw crearError(
+        409,
+        'La solicitud se encuentra vencida y bloqueada por SLA. Autoriza primero su continuidad antes de proceder al cierre formal.',
+        'SOLICITUD_BLOQUEADA_SLA'
+      );
     }
 
     // Regla 1: No cerrar solicitudes sin resolución documentada → 422 Unprocessable Entity
@@ -629,6 +699,364 @@ const solicitudService = {
     });
 
     return enriquecerSolicitud(reabierta);
+  },
+
+  // ── POST /api/solicitudes/:id/autorizar-continuidad — Autorizar continuidad de solicitud vencida
+  async autorizarContinuidad(id, { justificacion, horasExtension } = {}, usuario) {
+    const rol = String(usuario?.rol || '').toLowerCase();
+    if (!['administrador', 'coordinador'].includes(rol)) {
+      throw crearError(
+        403,
+        'Solo un Administrador o Coordinador puede evaluar y autorizar la continuidad de una solicitud vencida',
+        'SIN_PERMISO'
+      );
+    }
+
+    const solicitud = await solicitudRepository.buscarPorId(id);
+    if (!solicitud) throw crearError(404, 'Solicitud no encontrada', 'NO_ENCONTRADO');
+
+    if (solicitud.estado?.esFinal || ['cerrada', 'cancelada'].includes(solicitud.estado?.nombre)) {
+      throw crearError(409, 'No se puede autorizar continuidad sobre una solicitud en estado final', 'TRANSICION_INVALIDA');
+    }
+
+    const textoJustificacion = String(justificacion || '').trim();
+    if (!textoJustificacion) {
+      throw crearError(422, 'La justificación es obligatoria para autorizar la continuidad', 'JUSTIFICACION_REQUERIDA');
+    }
+
+    const plazo = calcularIndicadoresPlazo(solicitud);
+    if (!plazo.vencida || !plazo.bloqueadaPorVencimiento) {
+      throw crearError(
+        409,
+        'Solo se puede autorizar continuidad cuando la solicitud está vencida y bloqueada por SLA',
+        'CONTINUIDAD_NO_REQUERIDA'
+      );
+    }
+
+    const usuarioAccionId = Number(usuario?.id || solicitud.creadaPorId);
+    let extensionNum;
+    if (horasExtension !== undefined) {
+      if (typeof horasExtension !== 'number' || !Number.isFinite(horasExtension) || horasExtension <= 0) {
+        throw crearError(422, 'Las horas de extensión deben ser un número finito mayor que cero', 'EXTENSION_INVALIDA');
+      }
+      extensionNum = horasExtension;
+    }
+
+    const fechaAutorizacion = new Date();
+    const nuevaFechaLimite = extensionNum === undefined
+      ? undefined
+      : new Date(fechaAutorizacion.getTime() + extensionNum * 60 * 60 * 1000);
+    if (nuevaFechaLimite && !Number.isFinite(nuevaFechaLimite.getTime())) {
+      throw crearError(422, 'Las horas de extensión exceden el rango de fecha permitido', 'EXTENSION_INVALIDA');
+    }
+
+    const actualizada = await solicitudRepository.enTransaccion(async (tx) => {
+      const sol = await solicitudRepository.actualizarContinuidad(id, {
+        estadoId: solicitud.estadoId,
+        fechaAutorizacion,
+      }, {
+          continuidadAutorizadaEn: fechaAutorizacion,
+          continuidadAutorizadaPorId: usuarioAccionId,
+          continuidadJustificacion: textoJustificacion,
+          ...(nuevaFechaLimite ? { fechaLimite: nuevaFechaLimite } : {}),
+      }, tx);
+      if (!sol) {
+        throw crearError(
+          409,
+          'La solicitud dejó de estar vencida y bloqueada antes de autorizar la continuidad',
+          'CONTINUIDAD_NO_REQUERIDA'
+        );
+      }
+
+      await historialRepository.crear({
+        solicitudId: Number(id),
+        estadoAnteriorId: solicitud.estadoId,
+        estadoNuevoId: solicitud.estadoId,
+        usuarioId: usuarioAccionId,
+        comentario: `[AUTORIZACIÓN DE CONTINUIDAD SLA] (${rol}): ${textoJustificacion}${extensionNum !== undefined ? ` | Extensión concedida: +${extensionNum}h` : ''}`,
+      }, tx);
+
+      return sol;
+    });
+
+    const tecnicoUsuarioId = solicitud.asignaciones?.[0]?.tecnico?.usuario?.id;
+    await notificacionService.notificarCambioSolicitud({
+      solicitudId: Number(id),
+      codigo: solicitud.codigo,
+      tipo: 'cambio_estado',
+      mensaje: `Continuidad operativa autorizada tras vencimiento SLA (${rol}). Motivo: ${textoJustificacion}`,
+      destinatariosIds: [solicitud.cliente?.usuarioId, solicitud.creadaPorId, tecnicoUsuarioId],
+    });
+
+    return enriquecerSolicitud(actualizada);
+  },
+
+  // ── POST /api/solicitudes/:id/peticiones-reapertura — Petición formal de reapertura por Cliente
+  async solicitarReaperturaCliente(id, { motivo, descripcion } = {}, usuario) {
+    const rol = String(usuario?.rol || '').toLowerCase();
+    if (rol !== 'cliente') {
+      throw crearError(
+        403,
+        'Esta petición corresponde exclusivamente al rol Cliente que registró la solicitud',
+        'SIN_PERMISO'
+      );
+    }
+
+    const solicitud = await solicitudRepository.buscarPorId(id);
+    if (!solicitud || solicitud.clienteId !== Number(usuario.clienteId)) {
+      throw crearError(404, 'Solicitud no encontrada', 'NO_ENCONTRADO');
+    }
+
+    const estadoActual = solicitud.estado?.nombre;
+    const indPlazo = calcularIndicadoresPlazo(solicitud);
+    if (!['cerrada', 'resuelta'].includes(estadoActual) && !indPlazo.vencida) {
+      throw crearError(
+        409,
+        `Solo puedes solicitar reapertura cuando la solicitud esté resuelta, cerrada o vencida (estado actual: "${estadoActual}")`,
+        'TRANSICION_INVALIDA'
+      );
+    }
+
+    const motivoLimpio = String(motivo || '').trim();
+    const descLimpia = String(descripcion || '').trim();
+    if (!motivoLimpio) {
+      throw crearError(422, 'El motivo de reapertura es obligatorio', 'VALIDACION_FALLIDA');
+    }
+    if (!descLimpia) {
+      throw crearError(422, 'La descripción detallada del problema es obligatoria', 'VALIDACION_FALLIDA');
+    }
+
+    const yaPendiente = await prisma.solicitudReapertura.findFirst({
+      where: { solicitudId: Number(id), estado: 'pendiente' },
+    });
+    if (yaPendiente) {
+      throw crearError(409, 'Ya existe una petición de reapertura pendiente de revisión para esta solicitud', 'CONFLICTO');
+    }
+
+    const usuarioId = Number(usuario.id);
+
+    let peticion;
+    try {
+      peticion = await prisma.$transaction(async (tx) => {
+        const creada = await tx.solicitudReapertura.create({
+          data: {
+            solicitudId: Number(id),
+            solicitadaPorId: usuarioId,
+            motivo: motivoLimpio,
+            descripcion: descLimpia,
+            estado: 'pendiente',
+          },
+          include: {
+            solicitadaPor: { select: { id: true, nombre: true, correo: true } },
+            solicitud: { select: { id: true, codigo: true } },
+          },
+        });
+
+        await historialRepository.crear({
+          solicitudId: Number(id),
+          estadoAnteriorId: solicitud.estadoId,
+          estadoNuevoId: solicitud.estadoId,
+          usuarioId,
+          comentario: `[PETICIÓN DE REAPERTURA - CLIENTE] Motivo: ${motivoLimpio} — Detalle: ${descLimpia}`,
+        }, tx);
+
+        return creada;
+      });
+    } catch (error) {
+      if (error.code === 'P2002') {
+        throw crearError(409, 'Ya existe una petición de reapertura pendiente de revisión para esta solicitud', 'CONFLICTO');
+      }
+      throw error;
+    }
+
+    // Notificar únicamente a Administradores y Coordinadores autorizados
+    let autorizadoresIds = [];
+    if (prisma.usuario && typeof prisma.usuario.findMany === 'function') {
+      const autorizadores = await prisma.usuario.findMany({
+        where: { activo: true, rol: { nombre: { in: ['administrador', 'coordinador'] } } },
+        select: { id: true },
+      });
+      autorizadoresIds = autorizadores.map((u) => u.id);
+    }
+
+    await notificacionService.notificarCambioSolicitud({
+      solicitudId: Number(id),
+      codigo: solicitud.codigo,
+      tipo: 'solicitud_informacion',
+      mensaje: `Nueva petición de reapertura enviada por el cliente. Motivo: ${motivoLimpio}`,
+      destinatariosIds: autorizadoresIds,
+    });
+
+    return peticion;
+  },
+
+  // ── GET /api/solicitudes/:id/peticiones-reapertura
+  async listarPeticionesPorSolicitud(id, usuario) {
+    await this.obtenerPorId(id, usuario);
+    return prisma.solicitudReapertura.findMany({
+      where: { solicitudId: Number(id) },
+      orderBy: { creadaEn: 'desc' },
+      include: {
+        solicitadaPor: { select: { id: true, nombre: true, correo: true } },
+        evaluadaPor: { select: { id: true, nombre: true } },
+      },
+    });
+  },
+
+  // ── GET /api/reaperturas/peticiones — Bandeja para Coordinador/Admin
+  async listarPeticionesReapertura(query = {}, usuario = {}) {
+    const rol = String(usuario?.rol || '').toLowerCase();
+    if (!['administrador', 'coordinador'].includes(rol)) {
+      throw crearError(403, 'Solo Administrador o Coordinador puede consultar la bandeja general de reaperturas', 'SIN_PERMISO');
+    }
+
+    const where = {};
+    if (query.estado) {
+      where.estado = String(query.estado).toLowerCase().trim();
+    }
+
+    return prisma.solicitudReapertura.findMany({
+      where,
+      orderBy: { creadaEn: 'desc' },
+      include: {
+        solicitud: {
+          select: {
+            id: true,
+            codigo: true,
+            estado: { select: { id: true, nombre: true } },
+            cliente: { select: { id: true, razonSocial: true } },
+            categoria: { select: { id: true, nombre: true } },
+          },
+        },
+        solicitadaPor: { select: { id: true, nombre: true, correo: true } },
+        evaluadaPor: { select: { id: true, nombre: true } },
+      },
+    });
+  },
+
+  // ── PATCH /api/reaperturas/peticiones/:peticionId/evaluar — Aprobar o Rechazar petición
+  async evaluarPeticionReapertura(peticionId, { decision, justificacion } = {}, usuario) {
+    const rol = String(usuario?.rol || '').toLowerCase();
+    if (!['administrador', 'coordinador'].includes(rol)) {
+      throw crearError(
+        403,
+        'Solo un Administrador o Coordinador puede aprobar o rechazar peticiones de reapertura',
+        'SIN_PERMISO'
+      );
+    }
+
+    const decisionNorm = String(decision || '').toLowerCase().trim();
+    if (!['aprobar', 'rechazar'].includes(decisionNorm)) {
+      throw crearError(422, 'El campo decision debe ser "aprobar" o "rechazar"', 'VALIDACION_FALLIDA');
+    }
+
+    const textoJustificacion = String(justificacion || '').trim();
+    if (!textoJustificacion) {
+      throw crearError(422, 'La justificación es obligatoria para aprobar o rechazar la petición', 'JUSTIFICACION_REQUERIDA');
+    }
+
+    const peticion = await prisma.solicitudReapertura.findUnique({
+      where: { id: Number(peticionId) },
+      include: {
+        solicitud: {
+          include: {
+            estado: true,
+            cliente: { select: { id: true, usuarioId: true } },
+            asignaciones: {
+              where: { activa: true },
+              include: { tecnico: { include: { usuario: { select: { id: true, nombre: true } } } } },
+            },
+          },
+        },
+      },
+    });
+
+    if (!peticion) {
+      throw crearError(404, 'Petición de reapertura no encontrada', 'NO_ENCONTRADO');
+    }
+    if (peticion.estado !== 'pendiente') {
+      throw crearError(409, `Esta petición ya fue evaluada (estado actual: "${peticion.estado}")`, 'CONFLICTO');
+    }
+
+    const solicitud = peticion.solicitud;
+    const usuarioAccionId = Number(usuario.id);
+    const estadoEnProceso = decisionNorm === 'aprobar' ? await resolverEstado('en_proceso') : null;
+
+    const resultado = await prisma.$transaction(async (tx) => {
+      const cambioPeticion = await tx.solicitudReapertura.updateMany({
+        where: { id: Number(peticionId), estado: 'pendiente' },
+        data: {
+          estado: decisionNorm === 'aprobar' ? 'aprobada' : 'rechazada',
+          evaluadaPorId: usuarioAccionId,
+          justificacionEvaluacion: textoJustificacion,
+          evaluadaEn: new Date(),
+        },
+      });
+      if (cambioPeticion.count !== 1) {
+        throw crearError(409, 'La petición ya fue evaluada por otro usuario', 'CONFLICTO');
+      }
+
+      const petActualizada = await tx.solicitudReapertura.findUnique({
+        where: { id: Number(peticionId) },
+        include: {
+          solicitadaPor: { select: { id: true, nombre: true, correo: true } },
+          evaluadaPor: { select: { id: true, nombre: true } },
+        },
+      });
+
+      if (decisionNorm === 'aprobar') {
+        const cambioSolicitud = await tx.solicitud.updateMany({
+          where: { id: solicitud.id, estadoId: solicitud.estadoId },
+          data: {
+            estadoId: estadoEnProceso.id,
+            cerradaEn: null,
+            continuidadAutorizadaEn: new Date(),
+            continuidadAutorizadaPorId: usuarioAccionId,
+            continuidadJustificacion: `Reapertura aprobada: ${textoJustificacion}`,
+          },
+        });
+        if (cambioSolicitud.count !== 1) {
+          throw crearError(409, 'La solicitud cambió mientras se evaluaba la petición de reapertura', 'CONFLICTO');
+        }
+
+        await historialRepository.crear({
+          solicitudId: solicitud.id,
+          estadoAnteriorId: solicitud.estadoId,
+          estadoNuevoId: estadoEnProceso.id,
+          usuarioId: usuarioAccionId,
+          comentario: `[REAPERTURA APROBADA] (${rol}): ${textoJustificacion}`,
+        }, tx);
+      } else {
+        await historialRepository.crear({
+          solicitudId: solicitud.id,
+          estadoAnteriorId: solicitud.estadoId,
+          estadoNuevoId: solicitud.estadoId,
+          usuarioId: usuarioAccionId,
+          comentario: `[REAPERTURA RECHAZADA] (${rol}): ${textoJustificacion}`,
+        }, tx);
+      }
+
+      return petActualizada;
+    });
+
+    const tecnicoUsuarioId = solicitud.asignaciones?.[0]?.tecnico?.usuario?.id;
+    const destinatarios =
+      decisionNorm === 'aprobar'
+        ? [peticion.solicitadaPorId, solicitud.cliente?.usuarioId, tecnicoUsuarioId]
+        : [peticion.solicitadaPorId, solicitud.cliente?.usuarioId];
+
+    await notificacionService.notificarCambioSolicitud({
+      solicitudId: solicitud.id,
+      codigo: solicitud.codigo,
+      tipo: 'cambio_estado',
+      mensaje:
+        decisionNorm === 'aprobar'
+          ? `Petición de reapertura APROBADA (${rol}). Flujo habilitado nuevamente en estado "en_proceso". Justificación: ${textoJustificacion}`
+          : `Petición de reapertura RECHAZADA (${rol}). Motivo: ${textoJustificacion}`,
+      destinatariosIds: destinatarios,
+    });
+
+    return resultado;
   },
 
   // ── GET /api/solicitudes/:id/historial — Consultar auditoría inalterable

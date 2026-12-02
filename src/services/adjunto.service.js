@@ -52,6 +52,15 @@ const adjuntoService = {
     // 1. Verificar existencia y visibilidad de la solicitud según el rol (404 si es ajena)
     const solicitud = await solicitudService.obtenerPorId(Number(solicitudId), usuario);
 
+    // Restricción para Técnico: no registrar nuevas evidencias si la solicitud está bloqueada por vencimiento SLA
+    if (String(usuario?.rol || '').toLowerCase() === 'tecnico' && solicitud.plazo?.bloqueadaPorVencimiento) {
+      throw crearError(
+        403,
+        'No puedes registrar nuevas evidencias en una solicitud vencida y bloqueada por SLA hasta que el Coordinador o Administrador autorice su continuidad.',
+        'SOLICITUD_BLOQUEADA_SLA'
+      );
+    }
+
     if (!archivoInfo || !archivoInfo.nombreArchivo) {
       throw crearError(400, 'Debe enviar un archivo válido (campo archivo)', 'VALIDACION_FALLIDA');
     }

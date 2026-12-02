@@ -17,6 +17,7 @@ const solicitudesRoutes = require('./src/routes/solicitudes.routes');
 const adjuntosRoutes = require('./src/routes/adjuntos.routes');
 const notificacionesRoutes = require('./src/routes/notificaciones.routes');
 const dashboardRoutes = require('./src/routes/dashboard.routes');
+const reaperturasRoutes = require('./src/routes/reaperturas.routes');
 const openapi = require('./src/docs/openapi');
 
 const app = express();
@@ -47,6 +48,7 @@ app.use('/api/solicitudes', solicitudesRoutes);
 app.use('/api', adjuntosRoutes);
 app.use('/api/notificaciones', notificacionesRoutes);
 app.use('/api/dashboard', dashboardRoutes);
+app.use('/api/reaperturas', reaperturasRoutes);
 
 // Ruta base — redirige a /api/salud
 app.get('/', (req, res) => {
