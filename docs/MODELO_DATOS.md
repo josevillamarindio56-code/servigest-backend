@@ -1,38 +1,57 @@
 # Modelo de datos - ServiGest Ecuador
 
-Archivos: `prisma/schema.prisma` (fuente de verdad) y `docs/modelo.dbml` (diagrama en dbdiagram.io).
+Archivos fuente: `prisma/schema.prisma` (fuente de verdad en PostgreSQL + Prisma 6), `docs/modelo.dbml` (formato DBML) y `docs/diagrama-bd.png` (diagrama entidad-relación actualizado).
 
-## Versión de Prisma
-Fijar la versión 6 para evitar diferencias de configuración con versiones más nuevas:
+## Versión de Prisma y migraciones
+Prisma 6 (`prisma@6.19.3` / `@prisma/client@6.19.3`) con 3 migraciones versionadas en `prisma/migrations/`:
+
+1. `20261116005013_init`: crea el esquema base de 16 tablas, índices, índice único parcial de asignación activa y trigger de inmutabilidad en `historial_estados`.
+2. `20261201120000_vencimiento_sla_y_reapertura`: agrega los campos de continuidad autorizada (`continuidad_autorizada_en`, `continuidad_autorizada_por_id`, `continuidad_justificacion`) en `solicitudes` y crea la tabla `solicitudes_reapertura`.
+3. `20261201170000_unica_peticion_reapertura_pendiente`: agrega índice único parcial en `solicitudes_reapertura` para impedir dos peticiones pendientes concurrentes sobre la misma solicitud.
+
+Para aplicar todas las migraciones y generar el cliente:
 ```bash
-npm install prisma@6 @prisma/client@6
-npx prisma validate
-npx prisma migrate dev --name init
+npx prisma migrate deploy
+npx prisma generate
+npm run seed
 ```
-(Verificar en la documentación oficial si el equipo prefiere usar una versión más reciente.)
 
-## Entidades (16)
-roles, usuarios, tokens_recuperacion, clientes, sedes, especialidades, tecnicos, tecnico_especialidad, categorias_servicio, prioridades, estados, solicitudes, adjuntos, asignaciones, historial_estados, notificaciones.
+## Entidades (17 tablas)
+1. `roles`
+2. `usuarios`
+3. `tokens_recuperacion`
+4. `clientes`
+5. `sedes`
+6. `especialidades`
+7. `tecnicos`
+8. `tecnico_especialidad`
+9. `categorias_servicio`
+10. `prioridades`
+11. `estados`
+12. `solicitudes`
+13. `adjuntos`
+14. `asignaciones`
+15. `historial_estados`
+16. `notificaciones`
+17. `solicitudes_reapertura`
 
-## Decisiones de diseño (propuestas para confirmar en equipo)
-- **Estados y prioridades en tablas**, no en enums, porque el documento pide `estados` como entidad y así se pueden consultar y reportar.
-- **Cliente y técnico cuelgan de `usuarios`** (1:1): una sola tabla de credenciales, y el rol decide el perfil.
-- **Asignaciones con `activa`**: una reasignación desactiva la anterior y crea otra con justificación. Se conserva todo el historial.
-- **Integridad referencial**: las relaciones obligatorias usan el comportamiento por defecto (RESTRICT), así no se puede borrar un registro que tenga datos relacionados. Solo se usa CASCADE en tablas dependientes (adjuntos, tokens, notificaciones, especialidades del técnico).
-- **Borrado lógico**: catálogos y personas usan `activo/activa` en vez de borrarse.
-- **Plazos**: `prioridades.plazo_horas` es la base; el backend calcula `solicitudes.fecha_limite` al registrar (regla de negocio 6).
+## Decisiones de diseño consolidadas
+- **Estados y prioridades en tablas**, no en enums, para permitir consulta, actualización de plazos SLA (`PATCH /api/prioridades/:id`) y reportes ejecutivos.
+- **Cliente y técnico vinculados 1:1 con `usuarios`**: una sola tabla de credenciales con control de acceso por rol (RBAC).
+- **Asignaciones con `activa`**: toda reasignación desactiva la asignación previa y crea una nueva con justificación obligatoria, conservando trazabilidad completa.
+- **Continuidad autorizada sobre SLA vencido**: cuando `fecha_limite` vence en una solicitud abierta, el técnico queda bloqueado hasta que el Coordinador o Administrador registra autorización con justificación en `continuidad_autorizada_*` (y extensión opcional de `fecha_limite`).
+- **Peticiones de reapertura (`solicitudes_reapertura`)**: el cliente puede solicitar reapertura de una solicitud `cerrada` (motivo y descripción); el Coordinador o Administrador evalúa (`aprobada` o `rechazada`) con justificación obligatoria.
+- **Integridad referencial**: relaciones principales con `RESTRICT`; `CASCADE` únicamente en dependientes directos (`adjuntos`, `tokens_recuperacion`, `notificaciones`, `tecnico_especialidad`, `solicitudes_reapertura`).
+- **Borrado lógico**: catálogos y personas usan `activo`/`activa`.
 
-## Datos iniciales (seed) propuestos
+## Datos iniciales (seed)
 | Tabla | Valores |
-|---|---|
-| roles | administrador, coordinador, tecnico, cliente |
-| estados | registrada, aprobada, asignada, en_proceso, pendiente_informacion, resuelta, cerrada (final), cancelada (final) |
-| prioridades (plazo en horas) | critica 4, alta 8, media 24, baja 72 |
+| --- | --- |
+| `roles` | `administrador`, `coordinador`, `tecnico`, `cliente` |
+| `estados` | `registrada`, `aprobada`, `asignada`, `en_proceso`, `pendiente_informacion`, `resuelta`, `cerrada` (final), `cancelada` (final) |
+| `prioridades` (plazo en horas) | `critica` (4 h), `alta` (8 h), `media` (24 h), `baja` (72 h) |
 
-Los plazos son un punto de partida: el equipo debe ajustarlos y documentarlos como regla explícita.
-
-## SQL adicional (agregar a la migración, Prisma no lo expresa)
-Prisma no puede declarar estas dos reglas; se añaden editando el archivo `.sql` de la migración (`npx prisma migrate dev --create-only`) antes de aplicarla.
+## Restricciones SQL personalizadas (en migraciones)
 
 **1. Una sola asignación activa por solicitud**
 ```sql
@@ -40,7 +59,7 @@ CREATE UNIQUE INDEX uq_asignacion_activa
 ON asignaciones (solicitud_id) WHERE activa = true;
 ```
 
-**2. Historial inalterable (solo INSERT)**
+**2. Historial de estados inalterable (solo INSERT)**
 ```sql
 CREATE OR REPLACE FUNCTION bloquear_modificacion_historial()
 RETURNS trigger AS $$
@@ -54,9 +73,17 @@ BEFORE UPDATE OR DELETE ON historial_estados
 FOR EACH ROW EXECUTE FUNCTION bloquear_modificacion_historial();
 ```
 
-## Reglas que NO resuelve la BD (van en el backend)
-- No cerrar sin `resolucion`.
-- Transiciones de estado válidas y reapertura autorizada.
-- Validar especialidad, disponibilidad y `carga_maxima` al asignar.
-- Cálculo de `fecha_limite` y cumplimiento.
-- Autorización por rol en cada endpoint.
+**3. Una sola petición de reapertura pendiente por solicitud**
+```sql
+CREATE UNIQUE INDEX IF NOT EXISTS "solicitudes_reapertura_pendiente_solicitud_id_key"
+  ON "solicitudes_reapertura"("solicitud_id")
+  WHERE "estado" = 'pendiente';
+```
+
+## Reglas de negocio aplicadas en el backend
+- Cierre prohibido sin `resolucion` obligatoria.
+- Transiciones válidas controladas por máquina de estados y matriz de roles.
+- Validación de especialidad, disponibilidad y `carga_maxima` al asignar técnico.
+- Cálculo automático de `fecha_limite`, bloqueo operativo por SLA vencido y continuidad autorizada.
+- Flujo formal de petición y evaluación de reapertura.
+- Control de concurrencia y autorización RBAC estricta en cada endpoint.

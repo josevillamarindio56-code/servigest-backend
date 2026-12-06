@@ -1,3 +1,4 @@
+// ServiGest Ecuador - Modelo de datos completo (17 tablas)
 // Pegar en https://dbdiagram.io (Import / editor DBML)
 
 Table roles {
@@ -14,6 +15,9 @@ Table usuarios {
   activo boolean [default: true]
   creado_en timestamp
   actualizado_en timestamp
+  indexes {
+    rol_id
+  }
 }
 
 Table tokens_recuperacion {
@@ -23,6 +27,9 @@ Table tokens_recuperacion {
   expira_en timestamp [not null]
   usado boolean [default: false]
   creado_en timestamp
+  indexes {
+    usuario_id
+  }
 }
 
 Table clientes {
@@ -40,9 +47,11 @@ Table sedes {
   cliente_id int [not null, ref: > clientes.id]
   nombre varchar [not null]
   direccion varchar [not null]
-  ciudad varchar
+  ciudad varchar [default: 'Guayaquil']
   activa boolean [default: true]
-  indexes { (cliente_id, nombre) [unique] }
+  indexes {
+    (cliente_id, nombre) [unique]
+  }
 }
 
 Table especialidades {
@@ -63,7 +72,9 @@ Table tecnicos {
 Table tecnico_especialidad {
   tecnico_id int [ref: > tecnicos.id]
   especialidad_id int [ref: > especialidades.id]
-  indexes { (tecnico_id, especialidad_id) [pk] }
+  indexes {
+    (tecnico_id, especialidad_id) [pk]
+  }
 }
 
 Table categorias_servicio {
@@ -71,6 +82,9 @@ Table categorias_servicio {
   nombre varchar [unique, not null]
   especialidad_id int [not null, ref: > especialidades.id]
   activa boolean [default: true]
+  indexes {
+    especialidad_id
+  }
 }
 
 Table prioridades {
@@ -98,6 +112,9 @@ Table solicitudes {
   equipo_afectado varchar
   resolucion text
   fecha_limite timestamp
+  continuidad_autorizada_en timestamp
+  continuidad_autorizada_por_id int [ref: > usuarios.id]
+  continuidad_justificacion text
   creada_en timestamp
   actualizada_en timestamp
   cerrada_en timestamp
@@ -118,6 +135,9 @@ Table adjuntos {
   tamano_bytes int [not null]
   subido_por_id int [not null, ref: > usuarios.id]
   subido_en timestamp
+  indexes {
+    solicitud_id
+  }
 }
 
 Table asignaciones {
@@ -128,6 +148,10 @@ Table asignaciones {
   justificacion text [not null]
   activa boolean [default: true]
   creada_en timestamp
+  indexes {
+    solicitud_id
+    (tecnico_id, activa)
+  }
 }
 
 Table historial_estados {
@@ -138,6 +162,9 @@ Table historial_estados {
   usuario_id int [not null, ref: > usuarios.id]
   comentario text
   creado_en timestamp
+  indexes {
+    (solicitud_id, creado_en)
+  }
 }
 
 Table notificaciones {
@@ -148,4 +175,24 @@ Table notificaciones {
   mensaje text [not null]
   leida boolean [default: false]
   creada_en timestamp
+  indexes {
+    (usuario_id, leida)
+  }
+}
+
+Table solicitudes_reapertura {
+  id int [pk, increment]
+  solicitud_id int [not null, ref: > solicitudes.id]
+  solicitada_por_id int [not null, ref: > usuarios.id]
+  motivo varchar [not null]
+  descripcion text [not null]
+  estado varchar [default: 'pendiente']
+  evaluada_por_id int [ref: > usuarios.id]
+  justificacion_evaluacion text
+  creada_en timestamp
+  evaluada_en timestamp
+  indexes {
+    (solicitud_id, estado)
+    (estado, creada_en)
+  }
 }
