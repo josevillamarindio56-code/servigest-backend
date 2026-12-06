@@ -6,10 +6,15 @@
   "scripts": {
     "start": "node index.js",
     "dev": "nodemon index.js",
+    "postinstall": "prisma generate",
+    "build": "prisma generate && prisma migrate deploy",
     "test": "node --test \"tests/unit/*.test.js\"",
     "test:integration": "node --test \"tests/integration/*.test.js\"",
     "test:all": "node --test \"tests/unit/*.test.js\" \"tests/integration/*.test.js\"",
     "seed": "node prisma/seed.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
   },
   "repository": {
     "type": "git",
