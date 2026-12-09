@@ -321,6 +321,14 @@ function construirFiltrosListado(query, usuario, filtros) {
   return where;
 }
 
+function exigirActor(usuario) {
+  if (!Number.isSafeInteger(usuario?.id) || usuario.id <= 0 ||
+      typeof usuario.rol !== 'string' || !usuario.rol.trim()) {
+    throw crearError(401, 'Contexto de autenticación incompleto', 'NO_AUTENTICADO');
+  }
+  return usuario.id;
+}
+
 const solicitudService = {
   calcularFechaLimite,
   calcularIndicadoresPlazo,
@@ -328,6 +336,7 @@ const solicitudService = {
 
   // ── POST /api/solicitudes — Crear solicitud + primer historial en transacción
   async crear(datos, usuario) {
+    const creadaPorIdFinal = exigirActor(usuario);
     const rol = String(usuario?.rol || '').toLowerCase();
     if (!['administrador', 'coordinador', 'cliente'].includes(rol)) {
       throw crearError(403, 'No tienes permiso para registrar solicitudes', 'SIN_PERMISO');
@@ -366,11 +375,6 @@ const solicitudService = {
     }
     if (!clienteIdFinal) {
       throw crearError(422, 'clienteId es obligatorio para registrar la solicitud');
-    }
-
-    const creadaPorIdFinal = Number(usuario?.id || datos.creadaPorId || datos.usuarioId);
-    if (!creadaPorIdFinal) {
-      throw crearError(422, 'usuarioId / creadaPorId es obligatorio');
     }
 
     let solicitudCreada;
@@ -482,6 +486,7 @@ const solicitudService = {
 
   // ── PATCH /api/solicitudes/:id/estado — Cambiar estado con reglas de negocio
   async cambiarEstado(id, { estadoNuevoNombre, resolucion, comentario, reabrir }, usuario) {
+    const usuarioAccionId = exigirActor(usuario);
     const solicitud = await solicitudRepository.buscarPorId(id);
     if (!solicitud) throw crearError(404, 'Solicitud no encontrada');
 
@@ -566,7 +571,6 @@ const solicitudService = {
       throw crearError(422, 'No se puede cerrar la solicitud sin una resolución documentada');
     }
 
-    const usuarioAccionId = Number(usuario?.id || solicitud.creadaPorId);
 
     const actualizada = await solicitudRepository.enTransaccion(async (tx) => {
       // Compare-and-set: no aplicar una transición si otra petición ya cambió
@@ -630,6 +634,7 @@ const solicitudService = {
 
   // ── POST /api/solicitudes/:id/reabrir — Reapertura autorizada (I1 - José Villamar)
   async reabrir(id, { comentario, motivo } = {}, usuario) {
+    const usuarioAccionId = exigirActor(usuario);
     const solicitud = await solicitudRepository.buscarPorId(id);
     if (!solicitud) throw crearError(404, 'Solicitud no encontrada', 'NO_ENCONTRADO');
 
@@ -660,7 +665,6 @@ const solicitudService = {
     }
 
     const estadoEnProceso = await resolverEstado('en_proceso');
-    const usuarioAccionId = Number(usuario?.id || solicitud.creadaPorId);
 
     const reabierta = await prisma.$transaction(async (tx) => {
       const sol = await tx.solicitud.update({
@@ -703,6 +707,7 @@ const solicitudService = {
 
   // ── POST /api/solicitudes/:id/autorizar-continuidad — Autorizar continuidad de solicitud vencida
   async autorizarContinuidad(id, { justificacion, horasExtension } = {}, usuario) {
+    const usuarioAccionId = exigirActor(usuario);
     const rol = String(usuario?.rol || '').toLowerCase();
     if (!['administrador', 'coordinador'].includes(rol)) {
       throw crearError(
@@ -733,7 +738,6 @@ const solicitudService = {
       );
     }
 
-    const usuarioAccionId = Number(usuario?.id || solicitud.creadaPorId);
     let extensionNum;
     if (horasExtension !== undefined) {
       if (typeof horasExtension !== 'number' || !Number.isFinite(horasExtension) || horasExtension <= 0) {
@@ -793,6 +797,7 @@ const solicitudService = {
 
   // ── POST /api/solicitudes/:id/peticiones-reapertura — Petición formal de reapertura por Cliente
   async solicitarReaperturaCliente(id, { motivo, descripcion } = {}, usuario) {
+    const usuarioId = exigirActor(usuario);
     const rol = String(usuario?.rol || '').toLowerCase();
     if (rol !== 'cliente') {
       throw crearError(
@@ -833,7 +838,6 @@ const solicitudService = {
       throw crearError(409, 'Ya existe una petición de reapertura pendiente de revisión para esta solicitud', 'CONFLICTO');
     }
 
-    const usuarioId = Number(usuario.id);
 
     let peticion;
     try {
@@ -936,6 +940,7 @@ const solicitudService = {
 
   // ── PATCH /api/reaperturas/peticiones/:peticionId/evaluar — Aprobar o Rechazar petición
   async evaluarPeticionReapertura(peticionId, { decision, justificacion } = {}, usuario) {
+    const usuarioAccionId = exigirActor(usuario);
     const rol = String(usuario?.rol || '').toLowerCase();
     if (!['administrador', 'coordinador'].includes(rol)) {
       throw crearError(
@@ -979,7 +984,6 @@ const solicitudService = {
     }
 
     const solicitud = peticion.solicitud;
-    const usuarioAccionId = Number(usuario.id);
     const estadoEnProceso = decisionNorm === 'aprobar' ? await resolverEstado('en_proceso') : null;
 
     const resultado = await prisma.$transaction(async (tx) => {

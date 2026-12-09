@@ -49,7 +49,7 @@ npm run seed
 | --- | --- |
 | `roles` | `administrador`, `coordinador`, `tecnico`, `cliente` |
 | `estados` | `registrada`, `aprobada`, `asignada`, `en_proceso`, `pendiente_informacion`, `resuelta`, `cerrada` (final), `cancelada` (final) |
-| `prioridades` (plazo en horas) | `critica` (4 h), `alta` (8 h), `media` (24 h), `baja` (72 h) |
+| `prioridades` (plazo en horas) | `critica` (4 h), `alta` (24 h), `media` (72 h), `baja` (168 h) |
 
 ## Restricciones SQL personalizadas (en migraciones)
 

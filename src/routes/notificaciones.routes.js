@@ -2,14 +2,15 @@
 const express = require('express');
 const router = express.Router();
 const notificacionController = require('../controllers/notificacion.controller');
-const { verificarToken } = require('../middlewares/auth');
+const { verificarToken, verificarTokenSSE } = require('../middlewares/auth');
 
-router.use(verificarToken);
+// Solo el canal EventSource (SSE) admite token por query string además de Bearer
+router.get('/stream', verificarTokenSSE, notificacionController.stream);
 
-router.get('/', notificacionController.listar);
-router.get('/stream', notificacionController.stream);
-router.patch('/leer-todas', notificacionController.marcarTodasLeidas);
-router.patch('/:id/leida', notificacionController.marcarLeida);
-router.patch('/:id/leer', notificacionController.marcarLeida);
+// Rutas REST estándar: exigen Authorization: Bearer <JWT>
+router.get('/', verificarToken, notificacionController.listar);
+router.patch('/leer-todas', verificarToken, notificacionController.marcarTodasLeidas);
+router.patch('/:id/leida', verificarToken, notificacionController.marcarLeida);
+router.patch('/:id/leer', verificarToken, notificacionController.marcarLeida);
 
 module.exports = router;

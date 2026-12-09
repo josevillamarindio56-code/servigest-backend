@@ -1,10 +1,16 @@
 // Controlador de Archivos Adjuntos con soporte multipart/form-data y JSON/Base64
 // (I1 - José Villamar - Semana 2)
 const fs = require('node:fs');
+const path = require('node:path');
 const adjuntoService = require('../services/adjunto.service');
+const { crearError } = require('../middlewares/errorHandler');
 
-// Parser ligero nativo para multipart/form-data (sin requerir librerías externas)
-function parsearMultipart(req) {
+// Margen de 64 KB para cabeceras y boundaries de multipart/form-data sobre el límite de 5 MB del archivo
+const MARGEN_MULTIPART_BYTES = 64 * 1024;
+const LIMITE_STREAM_MULTIPART_BYTES = adjuntoService.TAMANO_MAXIMO_BYTES + MARGEN_MULTIPART_BYTES;
+
+// Parser ligero nativo para multipart/form-data con límite estricto durante la lectura del stream
+function parsearMultipart(req, limiteBytes = LIMITE_STREAM_MULTIPART_BYTES) {
   return new Promise((resolve, reject) => {
     const contentType = req.headers['content-type'] || '';
     const match = contentType.match(/boundary=(?:"([^"]+)"|([^;]+))/i);
@@ -12,10 +18,62 @@ function parsearMultipart(req) {
 
     const boundary = `--${(match[1] || match[2]).trim()}`;
     const chunks = [];
-    req.on('data', (chunk) => chunks.push(chunk));
-    req.on('end', () => {
+    let totalBytes = 0;
+    let terminado = false;
+
+    const limpiarListeners = () => {
+      if (typeof req.off === 'function') {
+        req.off('data', onData);
+        req.off('end', onEnd);
+        req.off('error', onError);
+      } else if (typeof req.removeListener === 'function') {
+        req.removeListener('data', onData);
+        req.removeListener('end', onEnd);
+        req.removeListener('error', onError);
+      }
+    };
+
+    const onError = (err) => {
+      if (terminado) return;
+      terminado = true;
+      chunks.length = 0;
+      limpiarListeners();
+      reject(err);
+    };
+
+    const onData = (chunk) => {
+      if (terminado) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      totalBytes += buf.length;
+
+      if (totalBytes > limiteBytes) {
+        terminado = true;
+        chunks.length = 0;
+        limpiarListeners();
+        // Drenar el stream sin acumular en memoria para no dejar el socket bloqueado
+        if (typeof req.resume === 'function') {
+          req.resume();
+        }
+        reject(
+          crearError(
+            413,
+            'El archivo enviado supera el límite máximo permitido de 5 MB',
+            'ADJUNTO_EXCEDE_TAMANO_MAXIMO'
+          )
+        );
+        return;
+      }
+
+      chunks.push(buf);
+    };
+
+    const onEnd = () => {
+      if (terminado) return;
+      terminado = true;
+      limpiarListeners();
       try {
         const raw = Buffer.concat(chunks);
+        chunks.length = 0;
         const boundaryBuf = Buffer.from(boundary);
         let pos = raw.indexOf(boundaryBuf);
         while (pos !== -1) {
@@ -49,8 +107,11 @@ function parsearMultipart(req) {
       } catch (err) {
         reject(err);
       }
-    });
-    req.on('error', reject);
+    };
+
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
   });
 }
 
@@ -78,8 +139,13 @@ const adjuntoController = {
       }
 
       const adjunto = await adjuntoService.subirAdjunto(req.params.id, archivoInfo, req.usuario);
+      if (res.headersSent || res.writableEnded) return;
       return res.status(201).json({ data: adjunto, error: null });
     } catch (err) {
+      if (res.headersSent || res.writableEnded) return;
+      if (err && err.status === 413 && typeof res.setHeader === 'function') {
+        res.setHeader('Connection', 'close');
+      }
       next(err);
     }
   },
@@ -99,13 +165,19 @@ const adjuntoController = {
     try {
       const { adjunto, rutaFisica } = await adjuntoService.obtenerAdjuntoParaDescarga(req.params.id, req.usuario);
 
-      if (req.query.meta === 'true' || !fs.existsSync(rutaFisica)) {
+      if (req.query.meta === 'true') {
         return res.json({ data: adjunto, error: null });
+      }
+
+      if (!fs.existsSync(rutaFisica)) {
+        return next(
+          crearError(404, 'El archivo físico del adjunto no está disponible', 'ADJUNTO_ARCHIVO_NO_DISPONIBLE')
+        );
       }
 
       res.setHeader('Content-Type', adjunto.tipoMime || 'application/octet-stream');
       res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(adjunto.nombreArchivo)}"`);
-      return res.sendFile(rutaFisica);
+      return res.sendFile(path.basename(rutaFisica), { root: path.dirname(rutaFisica) });
     } catch (err) {
       next(err);
     }

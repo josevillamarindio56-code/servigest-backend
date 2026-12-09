@@ -19,6 +19,7 @@ const notificacionesRoutes = require('./src/routes/notificaciones.routes');
 const dashboardRoutes = require('./src/routes/dashboard.routes');
 const reaperturasRoutes = require('./src/routes/reaperturas.routes');
 const openapi = require('./src/docs/openapi');
+const { validarConfiguracionJwt } = require('./src/utils/seguridad');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -86,6 +87,12 @@ app.use(errorHandler);
 
 // ─── Iniciar servidor (solo si se ejecuta directamente, no al importarlo en pruebas) ──
 if (require.main === module) {
+  try {
+    validarConfiguracionJwt();
+  } catch (err) {
+    console.error(`[ERROR CRÍTICO] ${err.message}`);
+    process.exit(1);
+  }
   app.listen(PORT, () => {
     console.log(`[OK] ServiGest Backend corriendo en http://localhost:${PORT}`);
     console.log(`[INFO] Entorno: ${process.env.NODE_ENV || 'development'}`);

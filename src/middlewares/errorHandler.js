@@ -11,13 +11,17 @@ const CODIGOS_POR_STATUS = {
   500: 'ERROR_INTERNO',
 };
 
+function sanitizarUrlParaLog(url) {
+  return String(url || '').replace(/([?&]token=)[^&]*/gi, '$1[REDACTED]');
+}
+
 const errorHandler = (err, req, res, next) => {
   const status = err.status || err.statusCode || 500;
   const message = err.message || 'Error interno del servidor';
   const codigo = err.codigo || CODIGOS_POR_STATUS[status] || 'ERROR_INTERNO';
 
   if (process.env.NODE_ENV !== 'test') {
-    console.error(`[ERROR] ${req.method} ${req.url} → ${status}: ${message}`);
+    console.error(`[ERROR] ${req.method} ${sanitizarUrlParaLog(req.url)} → ${status}: ${message}`);
   }
 
   res.status(status).json({

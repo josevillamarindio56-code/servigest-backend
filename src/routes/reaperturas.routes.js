@@ -2,9 +2,11 @@
 const express = require('express');
 const router = express.Router();
 const solicitudController = require('../controllers/solicitud.controller');
-const { verificarToken } = require('../middlewares/auth');
+const { verificarToken, requerirRol } = require('../middlewares/auth');
 
-router.get('/peticiones', verificarToken, solicitudController.listarPeticionesGeneral);
-router.patch('/peticiones/:peticionId/evaluar', verificarToken, solicitudController.evaluarPeticion);
+router.use(verificarToken, requerirRol('administrador', 'coordinador'));
+
+router.get('/peticiones', solicitudController.listarPeticionesGeneral);
+router.patch('/peticiones/:peticionId/evaluar', solicitudController.evaluarPeticion);
 
 module.exports = router;

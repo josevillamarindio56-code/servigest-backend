@@ -243,6 +243,26 @@ const crearSolicitud = (estadoNombre, extra = {}) => ({
   ...extra,
 });
 
+test('Identidad: las seis escrituras requieren actor autenticado antes de operar', async () => {
+  const datos = { creadaPorId: 99, usuarioId: 98 };
+  for (const usuario of [undefined, { rol: 'administrador' }, { id: 0, rol: 'cliente' }, { id: 1 }]) {
+    await rechazaCon(service.crear(datos, usuario), 401);
+    for (const metodo of ['cambiarEstado', 'reabrir', 'autorizarContinuidad',
+      'solicitarReaperturaCliente', 'evaluarPeticionReapertura']) {
+      await rechazaCon(service[metodo](1, datos, usuario), 401);
+    }
+  }
+  assert.equal(transaccionesIniciadas, 0);
+  assert.equal(historialCreado.length, 0);
+});
+
+test('Identidad: el creador y la auditoría inicial ignoran ambos IDs del cuerpo', async () => {
+  const datos = { ...datosNuevaSolicitud(1), creadaPorId: 99, usuarioId: 98 };
+  const creada = await service.crear(datos, admin);
+  assert.equal(creada.creadaPorId, admin.id);
+  assert.equal(historialCreado[0].usuarioId, admin.id);
+});
+
 const admin = { id: 1, rol: 'administrador' };
 const rechazaCon = (promesa, status) =>
   assert.rejects(promesa, (e) => { assert.equal(e.status, status, `se esperaba ${status} y fue ${e.status}: ${e.message}`); return true; });
@@ -540,6 +560,8 @@ test('Regla 1: se puede cerrar cuando hay resolución y se registra historial', 
   assert.equal(historialCreado.length, 1);
   assert.equal(historialCreado[0].estadoAnteriorId, ESTADOS.resuelta);
   assert.equal(historialCreado[0].estadoNuevoId, ESTADOS.cerrada);
+  assert.equal(historialCreado[0].usuarioId, admin.id);
+  assert.equal(r.creadaPorId, 2);
   assert.equal(txHistorialUltimo, txActualizacionEstado);
 });
 

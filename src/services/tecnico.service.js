@@ -40,6 +40,12 @@ function formatearTecnico(t) {
   };
 }
 
+async function consultarTecnico(id) {
+  const tecnico = await prisma.tecnico.findUnique({ where: { id }, include: INCLUDE_TECNICO });
+  if (!tecnico) throw crearError(404, 'Técnico no encontrado', 'NO_ENCONTRADO');
+  return formatearTecnico(tecnico);
+}
+
 const tecnicoService = {
   async listar(query = {}) {
     const where = {};
@@ -87,14 +93,16 @@ const tecnicoService = {
       .filter((t) => t.cargaActual < t.cargaMaxima);
   },
 
-  async obtenerPorId(id) {
+  async obtenerPorId(id, usuario) {
+    if (!usuario?.id) throw crearError(401, 'No autenticado', 'NO_AUTENTICADO');
+    if (!['administrador', 'coordinador', 'tecnico'].includes(usuario.rol)) {
+      throw crearError(403, 'Sin permiso para consultar técnicos', 'SIN_PERMISO');
+    }
     const idNum = Number(id);
-    const tecnico = await prisma.tecnico.findUnique({
-      where: { id: idNum },
-      include: INCLUDE_TECNICO,
-    });
-    if (!tecnico) throw crearError(404, 'Técnico no encontrado', 'NO_ENCONTRADO');
-    return formatearTecnico(tecnico);
+    if (usuario.rol === 'tecnico' && usuario.tecnicoId !== idNum) {
+      throw crearError(404, 'Técnico no encontrado', 'NO_ENCONTRADO');
+    }
+    return consultarTecnico(idNum);
   },
 
   async crear(datos = {}) {
@@ -164,7 +172,7 @@ const tecnicoService = {
       return nuevoTecnico;
     });
 
-    return this.obtenerPorId(creado.id);
+    return consultarTecnico(creado.id);
   },
 
   async actualizar(id, datos = {}) {
@@ -201,7 +209,7 @@ const tecnicoService = {
       }
     });
 
-    return this.obtenerPorId(idNum);
+    return consultarTecnico(idNum);
   },
 
   async eliminar(id) {
