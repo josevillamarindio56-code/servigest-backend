@@ -19,7 +19,47 @@ try {
   jwtLib = null;
 }
 
-const JWT_SECRET = () => process.env.JWT_SECRET || 'servigest_secreto_desarrollo_2026';
+const MIN_LONGITUD_JWT_SECRET = 32;
+const SECRETOS_EJEMPLO_PROHIBIDOS = new Set([
+  'servigest_secreto_desarrollo_2026',
+  'cambia_por_un_secreto_largo_y_aleatorio',
+  'reemplazar_en_produccion_por_secreto_aleatorio_minimo_32_caracteres',
+  'changeme',
+  'secret',
+  'jwt_secret',
+]);
+
+// Secreto efímero por proceso exclusivo para desarrollo/pruebas cuando no se define JWT_SECRET
+let secretoEfimeroDesarrollo = null;
+
+function validarConfiguracionJwt({ entorno = process.env.NODE_ENV, secreto = process.env.JWT_SECRET } = {}) {
+  const esProduccion = String(entorno || '').trim().toLowerCase() === 'production';
+  const valor = typeof secreto === 'string' ? secreto.trim() : '';
+
+  if (esProduccion) {
+    if (!valor) {
+      throw new Error('Configuración inválida: JWT_SECRET es obligatorio en producción.');
+    }
+    if (valor.length < MIN_LONGITUD_JWT_SECRET) {
+      throw new Error(`Configuración inválida: JWT_SECRET debe tener al menos ${MIN_LONGITUD_JWT_SECRET} caracteres en producción.`);
+    }
+    if (SECRETOS_EJEMPLO_PROHIBIDOS.has(valor.toLowerCase())) {
+      throw new Error('Configuración inválida: JWT_SECRET no puede usar un valor de ejemplo conocido en producción.');
+    }
+    return valor;
+  }
+
+  if (valor) {
+    return valor;
+  }
+
+  if (!secretoEfimeroDesarrollo) {
+    secretoEfimeroDesarrollo = crypto.randomBytes(32).toString('hex');
+  }
+  return secretoEfimeroDesarrollo;
+}
+
+const JWT_SECRET = () => validarConfiguracionJwt();
 const JWT_EXPIRES_IN = () => process.env.JWT_EXPIRES_IN || '8h';
 const BCRYPT_ROUNDS = () => Number(process.env.BCRYPT_ROUNDS) || 10;
 
@@ -131,4 +171,5 @@ module.exports = {
   decodificarToken,
   hashTokenRecuperacion,
   generarTokenRecuperacionPlano,
+  validarConfiguracionJwt,
 };

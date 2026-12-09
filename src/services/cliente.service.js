@@ -236,10 +236,16 @@ const clienteService = {
     });
   },
 
-  async actualizarSede(sedeId, { nombre, direccion, ciudad, activa }) {
+  async actualizarSede(sedeId, { nombre, direccion, ciudad, activa }, usuario) {
+    if (!usuario?.id) throw crearError(401, 'No autenticado', 'NO_AUTENTICADO');
+    if (!['administrador', 'cliente'].includes(usuario.rol)) {
+      throw crearError(403, 'Sin permiso para actualizar sedes', 'SIN_PERMISO');
+    }
     const idNum = Number(sedeId);
     const actual = await prisma.sede.findUnique({ where: { id: idNum } });
-    if (!actual) throw crearError(404, 'Sede no encontrada', 'NO_ENCONTRADO');
+    if (!actual || (usuario.rol === 'cliente' && usuario.clienteId !== actual.clienteId)) {
+      throw crearError(404, 'Sede no encontrada', 'NO_ENCONTRADO');
+    }
 
     const data = {};
     if (nombre !== undefined) {

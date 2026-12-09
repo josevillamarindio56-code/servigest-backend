@@ -62,7 +62,7 @@ const clienteController = {
   },
   async actualizarSede(req, res, next) {
     try {
-      const data = await clienteService.actualizarSede(req.params.id, req.body || {});
+      const data = await clienteService.actualizarSede(req.params.id, req.body || {}, req.usuario);
       res.status(200).json({ data, error: null });
     } catch (err) {
       next(err);

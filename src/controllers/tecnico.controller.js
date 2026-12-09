@@ -20,7 +20,7 @@ const tecnicoController = {
   },
   async obtenerPorId(req, res, next) {
     try {
-      const data = await tecnicoService.obtenerPorId(req.params.id);
+      const data = await tecnicoService.obtenerPorId(req.params.id, req.usuario);
       res.status(200).json({ data, error: null });
     } catch (err) {
       next(err);

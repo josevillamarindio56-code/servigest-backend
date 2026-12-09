@@ -1,96 +1,122 @@
-// Middleware de autenticación JWT y autorización por roles (I1 - José Villamar)
+// Middleware de autenticación JWT con verificación de vigencia en BD y autorización por roles (I1 - José Villamar)
+const prisma = require('../config/db');
 const { decodificarToken } = require('../utils/seguridad');
 const { crearError } = require('./errorHandler');
 
-function extraerBearerToken(req) {
-  const authHeader = req.headers.authorization || req.headers.Authorization;
+function extraerToken(req, { permitirQuery = false } = {}) {
+  const authHeader = req.headers?.authorization || req.headers?.Authorization;
   if (authHeader && typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
     return authHeader.slice(7).trim();
   }
-  if (req.query && typeof req.query.token === 'string' && req.query.token.trim()) {
+  if (permitirQuery && req.query && typeof req.query.token === 'string' && req.query.token.trim()) {
     return req.query.token.trim();
   }
   return null;
 }
 
-// Middleware principal: valida JWT en Authorization: Bearer <token>.
-// En entorno de desarrollo/pruebas acepta cabeceras x-usuario-id / x-rol si no se envía Bearer token,
-// manteniendo compatibilidad con las pruebas de integración de solicitudes (I2).
-function verificarToken(req, res, next) {
-  try {
-    const token = extraerBearerToken(req);
+async function consultarUsuarioVigentePorDefecto(usuarioId) {
+  if (!prisma || !prisma.usuario || typeof prisma.usuario.findUnique !== 'function') {
+    throw crearError(500, 'Servicio de verificación de usuarios no disponible', 'ERROR_INTERNO');
+  }
+  return prisma.usuario.findUnique({
+    where: { id: usuarioId },
+    select: {
+      id: true,
+      nombre: true,
+      correo: true,
+      activo: true,
+      rol: { select: { nombre: true } },
+      cliente: { select: { id: true, activo: true } },
+      tecnico: { select: { id: true, activo: true } },
+    },
+  });
+}
 
-    if (token) {
-      const payload = decodificarToken(token);
+function crearVerificarToken({
+  permitirQuery = false,
+  resolverUsuario = consultarUsuarioVigentePorDefecto,
+} = {}) {
+  return async function middlewareVerificarToken(req, res, next) {
+    let payload;
+    try {
+      const token = extraerToken(req, { permitirQuery });
+      if (!token) {
+        return next(crearError(401, 'No autenticado: token no proporcionado', 'NO_AUTENTICADO'));
+      }
+      payload = decodificarToken(token);
+    } catch {
+      return next(crearError(401, 'Token inválido o expirado', 'NO_AUTENTICADO'));
+    }
+
+    const usuarioId = Number(payload.id || payload.sub);
+    const rolToken = String(payload.rol || '').trim().toLowerCase();
+    if (!Number.isSafeInteger(usuarioId) || usuarioId <= 0 || !rolToken) {
+      return next(crearError(401, 'Token inválido o incompleto', 'NO_AUTENTICADO'));
+    }
+
+    try {
+      const usuarioBD = await resolverUsuario(usuarioId);
+      if (!usuarioBD || !usuarioBD.activo) {
+        return next(crearError(401, 'Sesión inválida: usuario inactivo o no encontrado', 'NO_AUTENTICADO'));
+      }
+
+      const rolActual = String(usuarioBD.rol?.nombre || usuarioBD.rol || '').trim().toLowerCase();
+      if (!rolActual || rolActual !== rolToken) {
+        return next(
+          crearError(401, 'Tus permisos fueron actualizados. Inicia sesión nuevamente.', 'PERMISOS_ACTUALIZADOS')
+        );
+      }
+
+      const clienteIdActual = usuarioBD.cliente ? Number(usuarioBD.cliente.id) : null;
+      const tecnicoIdActual = usuarioBD.tecnico ? Number(usuarioBD.tecnico.id) : null;
+
+      if (rolActual === 'cliente') {
+        if (!usuarioBD.cliente || usuarioBD.cliente.activo === false) {
+          return next(crearError(401, 'Sesión inválida: perfil de cliente inactivo', 'NO_AUTENTICADO'));
+        }
+        if (payload.clienteId && Number(payload.clienteId) !== clienteIdActual) {
+          return next(
+            crearError(401, 'Tu perfil fue actualizado. Inicia sesión nuevamente.', 'PERMISOS_ACTUALIZADOS')
+          );
+        }
+      }
+
+      if (rolActual === 'tecnico') {
+        if (!usuarioBD.tecnico || usuarioBD.tecnico.activo === false) {
+          return next(crearError(401, 'Sesión inválida: perfil de técnico inactivo', 'NO_AUTENTICADO'));
+        }
+        if (payload.tecnicoId && Number(payload.tecnicoId) !== tecnicoIdActual) {
+          return next(
+            crearError(401, 'Tu perfil fue actualizado. Inicia sesión nuevamente.', 'PERMISOS_ACTUALIZADOS')
+          );
+        }
+      }
+
       const contexto = {
-        id: Number(payload.id || payload.sub),
-        nombre: payload.nombre || null,
-        correo: payload.correo || null,
-        rol: String(payload.rol || '').toLowerCase(),
-        clienteId: payload.clienteId ? Number(payload.clienteId) : null,
-        tecnicoId: payload.tecnicoId ? Number(payload.tecnicoId) : null,
+        id: usuarioBD.id,
+        nombre: usuarioBD.nombre || payload.nombre || null,
+        correo: usuarioBD.correo || payload.correo || null,
+        rol: rolActual,
+        clienteId: clienteIdActual,
+        tecnicoId: tecnicoIdActual,
       };
       req.usuario = contexto;
       req.user = contexto;
       return next();
+    } catch (err) {
+      return next(err);
     }
-
-    // Compatibilidad con cabeceras simuladas en desarrollo y pruebas automáticas de I2
-    const tieneCabeceraSimulada =
-      req.headers['x-usuario-id'] !== undefined ||
-      req.headers['x-rol'] !== undefined ||
-      req.headers['x-cliente-id'] !== undefined ||
-      req.headers['x-tecnico-id'] !== undefined;
-
-    if (process.env.NODE_ENV !== 'production' && tieneCabeceraSimulada) {
-      const contexto = {
-        id: req.headers['x-usuario-id']
-          ? Number(req.headers['x-usuario-id'])
-          : req.body?.usuarioId || req.body?.creadaPorId || 1,
-        rol: req.headers['x-rol']
-          ? String(req.headers['x-rol']).toLowerCase()
-          : 'administrador',
-        clienteId: req.headers['x-cliente-id']
-          ? Number(req.headers['x-cliente-id'])
-          : req.body?.clienteId || null,
-        tecnicoId: req.headers['x-tecnico-id']
-          ? Number(req.headers['x-tecnico-id'])
-          : null,
-      };
-      req.usuario = contexto;
-      req.user = contexto;
-      return next();
-    }
-
-    return next(crearError(401, 'No autenticado: token no proporcionado', 'NO_AUTENTICADO'));
-  } catch (err) {
-    return next(crearError(401, 'Token inválido o expirado', 'NO_AUTENTICADO'));
-  }
+  };
 }
 
-// Exige siempre un token JWT real (para rutas de /api/auth/perfil, /api/auth/logout, etc.)
-function verificarTokenEstricto(req, res, next) {
-  try {
-    const token = extraerBearerToken(req);
-    if (!token) {
-      return next(crearError(401, 'No autenticado: token requerido', 'NO_AUTENTICADO'));
-    }
-    const payload = decodificarToken(token);
-    const contexto = {
-      id: Number(payload.id || payload.sub),
-      nombre: payload.nombre || null,
-      correo: payload.correo || null,
-      rol: String(payload.rol || '').toLowerCase(),
-      clienteId: payload.clienteId ? Number(payload.clienteId) : null,
-      tecnicoId: payload.tecnicoId ? Number(payload.tecnicoId) : null,
-    };
-    req.usuario = contexto;
-    req.user = contexto;
-    return next();
-  } catch (err) {
-    return next(crearError(401, 'Token inválido o expirado', 'NO_AUTENTICADO'));
-  }
-}
+// Middleware principal: exige Authorization: Bearer <JWT> y valida vigencia en BD
+const verificarToken = crearVerificarToken({ permitirQuery: false });
+
+// Middleware exclusivo para canal SSE (EventSource no permite cabeceras personalizadas)
+const verificarTokenSSE = crearVerificarToken({ permitirQuery: true });
+
+// Alias estricto para compatibilidad con importaciones existentes
+const verificarTokenEstricto = verificarToken;
 
 // Middleware de autorización por rol
 function requerirRol(...rolesPermitidos) {
@@ -115,6 +141,8 @@ function requerirRol(...rolesPermitidos) {
 
 module.exports = {
   verificarToken,
+  verificarTokenSSE,
   verificarTokenEstricto,
+  crearVerificarToken,
   requerirRol,
 };

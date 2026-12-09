@@ -12,9 +12,11 @@ const ESTADOS_PERMITIDOS_ASIGNACION = [
   'pendiente_informacion',
 ];
 
+const exigirActor = require('./actorAutenticado');
 const asignacionService = {
   // POST /api/solicitudes/:id/asignaciones
   async asignarTecnico(solicitudId, datos, usuario) {
+    const asignadoPorId = exigirActor(usuario);
     const rol = String(usuario?.rol || '').toLowerCase();
     if (!['administrador', 'coordinador'].includes(rol)) {
       throw crearError(403, 'Solo el coordinador o administrador puede asignar técnicos', 'SIN_PERMISO');
@@ -105,7 +107,6 @@ const asignacionService = {
     }
 
     const esReasignacion = solicitud.asignaciones && solicitud.asignaciones.length > 0;
-    const asignadoPorId = Number(usuario?.id || solicitud.creadaPorId);
 
     const resultado = await prisma.$transaction(async (tx) => {
       // 1. Si ya existía asignación activa, desactivarla primero (respeta índice único uq_asignacion_activa)
@@ -176,32 +177,54 @@ const asignacionService = {
 
   // GET /api/solicitudes/:id/asignaciones
   async listarPorSolicitud(solicitudId, usuario) {
-    const solicitud = await prisma.solicitud.findUnique({
-      where: { id: Number(solicitudId) },
-      include: { asignaciones: true },
+    exigirActor(usuario);
+    const acceso = {};
+    const where = { solicitudId: Number(solicitudId) };
+    if (usuario.rol === 'cliente') {
+      acceso.clienteId = usuario.clienteId;
+    } else if (usuario.rol === 'tecnico') {
+      if (!Number.isSafeInteger(usuario.tecnicoId) || usuario.tecnicoId <= 0) {
+        throw crearError(401, 'Perfil de técnico incompleto', 'NO_AUTENTICADO');
+      }
+      acceso.asignaciones = { some: { activa: true, tecnicoId: usuario.tecnicoId } };
+      where.tecnicoId = usuario.tecnicoId;
+    }
+
+    const solicitud = await prisma.solicitud.findFirst({
+      where: { id: where.solicitudId, ...acceso },
+      select: { id: true },
     });
 
     if (!solicitud) {
       throw crearError(404, 'Solicitud no encontrada', 'NO_ENCONTRADO');
     }
 
-    if (usuario?.rol === 'cliente' && solicitud.clienteId !== Number(usuario.clienteId)) {
-      throw crearError(404, 'Solicitud no encontrada', 'NO_ENCONTRADO');
-    }
-
-    return await prisma.asignacion.findMany({
-      where: { solicitudId: Number(solicitudId) },
+    // Revalidar el acceso si hubo una reasignación entre ambas consultas.
+    if (usuario.rol === 'cliente' || usuario.rol === 'tecnico') where.solicitud = acceso;
+    const esCliente = usuario.rol === 'cliente';
+    const historial = await prisma.asignacion.findMany({
+      where,
       orderBy: { creadaEn: 'desc' },
       include: {
         tecnico: {
           include: {
-            usuario: { select: { id: true, nombre: true, correo: true } },
+            usuario: {
+              select: esCliente
+                ? { id: true, nombre: true }
+                : { id: true, nombre: true, correo: true },
+            },
             especialidades: { include: { especialidad: true } },
           },
         },
-        asignadoPor: { select: { id: true, nombre: true } },
+        asignadoPor: {
+          select: esCliente ? { nombre: true } : { id: true, nombre: true },
+        },
       },
     });
+    if (usuario.rol === 'tecnico' && !historial.some(a => a.activa)) {
+      throw crearError(404, 'Solicitud no encontrada', 'NO_ENCONTRADO');
+    }
+    return historial;
   },
 };
 

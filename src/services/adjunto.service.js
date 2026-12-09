@@ -6,7 +6,7 @@ const prisma = require('../config/db');
 const solicitudService = require('./solicitud.service');
 const { crearError } = require('../middlewares/errorHandler');
 
-const UPLOADS_DIR = path.join(__dirname, '..', '..', 'uploads', 'adjuntos');
+const { directorioAdjuntos, rutaAdjunto, escribirAdjunto } = require('../utils/archivosAdjuntos');
 const TAMANO_MAXIMO_BYTES = 5 * 1024 * 1024; // 5 MB
 
 const TIPOS_MIME_PERMITIDOS = new Set([
@@ -32,8 +32,8 @@ const EXTENSIONES_PERMITIDAS = new Set([
 ]);
 
 function asegurarDirectorioUploads() {
-  if (!fs.existsSync(UPLOADS_DIR)) {
-    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+  if (!fs.existsSync(directorioAdjuntos())) {
+    fs.mkdirSync(directorioAdjuntos(), { recursive: true });
   }
 }
 
@@ -43,12 +43,14 @@ function sanitizarNombreArchivo(nombre) {
     .slice(0, 120);
 }
 
+const exigirActor = require('./actorAutenticado');
 const adjuntoService = {
   TAMANO_MAXIMO_BYTES,
   TIPOS_MIME_PERMITIDOS,
 
   // POST /api/solicitudes/:id/adjuntos
   async subirAdjunto(solicitudId, archivoInfo, usuario) {
+    const subidoPorId = exigirActor(usuario);
     // 1. Verificar existencia y visibilidad de la solicitud según el rol (404 si es ajena)
     const solicitud = await solicitudService.obtenerPorId(Number(solicitudId), usuario);
 
@@ -72,9 +74,7 @@ const adjuntoService = {
       ? archivoInfo.buffer
       : Buffer.from(archivoInfo.buffer || '');
 
-    const tamanoBytes = archivoInfo.tamanoBytes !== undefined
-      ? Number(archivoInfo.tamanoBytes)
-      : buffer.length;
+    const tamanoBytes = buffer.length;
 
     if (tamanoBytes <= 0) {
       throw crearError(400, 'El archivo adjunto está vacío', 'VALIDACION_FALLIDA');
@@ -102,30 +102,39 @@ const adjuntoService = {
 
     asegurarDirectorioUploads();
     const nombreSeguro = `${Date.now()}_${solicitud.id}_${sanitizarNombreArchivo(nombreOriginal)}`;
-    const rutaFisica = path.join(UPLOADS_DIR, nombreSeguro);
-    fs.writeFileSync(rutaFisica, buffer);
+    const rutaFisica = escribirAdjunto(nombreSeguro, buffer);
 
-    const subidoPorId = Number(usuario?.id || solicitud.creadaPorId);
 
-    const adjunto = await prisma.adjunto.create({
-      data: {
-        solicitudId: solicitud.id,
-        nombreArchivo: nombreOriginal,
-        ruta: nombreSeguro,
-        tipoMime,
-        tamanoBytes,
-        subidoPorId,
-      },
-      include: {
-        subidoPor: { select: { id: true, nombre: true, correo: true } },
-      },
-    });
+    let adjunto;
+    try {
+      adjunto = await prisma.adjunto.create({
+        data: {
+          solicitudId: solicitud.id,
+          nombreArchivo: nombreOriginal,
+          ruta: nombreSeguro,
+          tipoMime,
+          tamanoBytes,
+          subidoPorId,
+        },
+        include: {
+          subidoPor: { select: { id: true, nombre: true, correo: true } },
+        },
+      });
+    } catch (err) {
+      try {
+        fs.unlinkSync(rutaFisica);
+      } catch {
+        // No ocultar el error original de Prisma si falla la limpieza
+      }
+      throw err;
+    }
 
     return adjunto;
   },
 
   // GET /api/solicitudes/:id/adjuntos
   async listarPorSolicitud(solicitudId, usuario) {
+    exigirActor(usuario);
     await solicitudService.obtenerPorId(Number(solicitudId), usuario);
 
     return await prisma.adjunto.findMany({
@@ -139,6 +148,7 @@ const adjuntoService = {
 
   // GET /api/adjuntos/:id
   async obtenerAdjuntoParaDescarga(adjuntoId, usuario) {
+    exigirActor(usuario);
     const adjunto = await prisma.adjunto.findUnique({
       where: { id: Number(adjuntoId) },
       include: {
@@ -153,7 +163,7 @@ const adjuntoService = {
     // Validar visibilidad de la solicitud asociada (lanza 404 si el cliente o técnico no tiene acceso)
     await solicitudService.obtenerPorId(adjunto.solicitudId, usuario);
 
-    const rutaFisica = path.join(UPLOADS_DIR, path.basename(adjunto.ruta));
+    const rutaFisica = rutaAdjunto(path.basename(adjunto.ruta));
     return { adjunto, rutaFisica };
   },
 };

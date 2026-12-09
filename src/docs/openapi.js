@@ -62,10 +62,11 @@ module.exports = {
         type: 'http',
         scheme: 'bearer',
         bearerFormat: 'JWT',
-        description: 'Token JWT obtenido en POST /api/auth/login',
+        description:
+          'Token JWT vigente obtenido en POST /api/auth/login. ' +
+          'El servidor verifica en BD que el usuario y su perfil continúen activos y con el mismo rol. ' +
+          'Únicamente GET /api/notificaciones/stream (SSE) admite ?token= por limitación de EventSource.',
       },
-      usuarioId: { type: 'apiKey', in: 'header', name: 'x-usuario-id', description: 'ID del usuario (simulación en desarrollo)' },
-      rol: { type: 'apiKey', in: 'header', name: 'x-rol', description: 'administrador | coordinador | tecnico | cliente' },
     },
     schemas: {
       Error: {
@@ -86,8 +87,8 @@ module.exports = {
         type: 'object',
         required: ['correo', 'password'],
         properties: {
-          correo: { type: 'string', example: 'admin@servigest.test' },
-          password: { type: 'string', example: '123456' },
+          correo: { type: 'string', example: 'usuario@empresa.ec' },
+          password: { type: 'string', format: 'password', example: '********' },
         },
       },
       Plazo: {
@@ -229,7 +230,7 @@ module.exports = {
       },
     },
   },
-  security: [{ bearerAuth: [] }, { usuarioId: [], rol: [] }],
+  security: [{ bearerAuth: [] }],
   paths: {
     '/api/salud': {
       get: {
@@ -312,7 +313,19 @@ module.exports = {
       delete: { tags: ['Catálogos'], summary: 'Eliminar categoría sin solicitudes (409 si tiene solicitudes)', parameters: [idParam], responses: { 200: { description: 'Eliminada' }, 409: respuestaError('Conflicto de integridad', 'Tiene solicitudes asociadas') } },
     },
     '/api/prioridades': {
-      get: { tags: ['Catálogos'], summary: 'Listar prioridades y plazos en horas', responses: { 200: { description: 'Lista de prioridades' } } },
+      get: { tags: ['Catálogos'], summary: 'Listar prioridades y plazos SLA oficiales (4 / 24 / 72 / 168 h)', responses: { 200: { description: 'Lista de prioridades' } } },
+    },
+    '/api/prioridades/{id}': {
+      patch: {
+        tags: ['Catálogos'],
+        summary: 'Actualizar plazo SLA en horas de una prioridad (solo administrador)',
+        parameters: [idParam],
+        requestBody: {
+          required: true,
+          content: { 'application/json': { schema: { type: 'object', required: ['plazoHoras'], properties: { plazoHoras: { type: 'integer', minimum: 1, example: 24 } } } } },
+        },
+        responses: { 200: { description: 'Prioridad actualizada' }, 403: respuestaError('Sin permiso', 'Rol requerido: administrador') },
+      },
     },
     '/api/estados': {
       get: { tags: ['Catálogos'], summary: 'Listar estados del ciclo de vida', responses: { 200: { description: 'Lista de estados' } } },
@@ -329,6 +342,10 @@ module.exports = {
     '/api/clientes/{id}/sedes': {
       get: { tags: ['Clientes y Sedes'], summary: 'Listar sedes de un cliente', parameters: [idParam], responses: { 200: { description: 'Lista de sedes' } } },
       post: { tags: ['Clientes y Sedes'], summary: 'Crear sede para un cliente', parameters: [idParam], responses: { 201: { description: 'Sede creada' } } },
+    },
+    '/api/sedes/{id}': {
+      patch: { tags: ['Clientes y Sedes'], summary: 'Editar o activar/desactivar sede (administrador o cliente propietario)', parameters: [idParam], responses: { 200: { description: 'Sede actualizada' }, 404: respuestaError('Sede no encontrada', 'Sede no encontrada') } },
+      delete: { tags: ['Clientes y Sedes'], summary: 'Eliminar sede sin solicitudes (409 si tiene solicitudes)', parameters: [idParam], responses: { 200: { description: 'Sede eliminada' }, 409: respuestaError('Conflicto de integridad', 'Tiene solicitudes asociadas') } },
     },
     '/api/tecnicos': {
       get: { tags: ['Técnicos'], summary: 'Listar técnicos con especialidades y carga actual', responses: { 200: { description: 'Lista de técnicos' } } },

@@ -2,10 +2,17 @@
 // (I4 - Jonathan Vergara - Semana 2)
 const prisma = require('../config/db');
 const solicitudService = require('./solicitud.service');
+const exigirActor = require('./actorAutenticado');
+const { crearError } = require('../middlewares/errorHandler');
 
 const dashboardService = {
   // GET /api/dashboard/indicadores
-  async obtenerIndicadores(query = {}, usuario = {}) {
+  async obtenerIndicadores(query = {}, usuario) {
+    exigirActor(usuario);
+    const { rol } = usuario;
+    if (rol === 'tecnico' && (!Number.isSafeInteger(usuario.tecnicoId) || usuario.tecnicoId <= 0)) {
+      throw crearError(401, 'Perfil de técnico incompleto', 'NO_AUTENTICADO');
+    }
     const {
       desde = query.fechaDesde,
       hasta = query.fechaHasta,
@@ -32,18 +39,12 @@ const dashboardService = {
     }
 
     // Restricción de visibilidad según rol (Regla del Contrato Sección 7)
-    const rol = String(usuario?.rol || 'administrador').toLowerCase();
-    if (rol === 'cliente' && usuario.clienteId) {
-      where.clienteId = Number(usuario.clienteId);
+    const filtroTecnicos = { activo: true };
+    if (rol === 'cliente') {
+      where.clienteId = usuario.clienteId;
     } else if (rol === 'tecnico') {
-      where.asignaciones = {
-        some: {
-          activa: true,
-          ...(usuario.tecnicoId
-            ? { tecnicoId: Number(usuario.tecnicoId) }
-            : { tecnico: { usuarioId: Number(usuario.id) } }),
-        },
-      };
+      where.asignaciones = { some: { activa: true, tecnicoId: usuario.tecnicoId } };
+      filtroTecnicos.id = usuario.tecnicoId;
     }
 
     const [solicitudes, estados, prioridades, tecnicos] = await Promise.all([
@@ -53,21 +54,20 @@ const dashboardService = {
         include: {
           estado: true,
           prioridad: true,
-          categoria: true,
-          asignaciones: {
-            where: { activa: true },
-            include: { tecnico: { include: { usuario: { select: { id: true, nombre: true } } } } },
-          },
         },
       }),
       prisma.estado.findMany({ orderBy: { id: 'asc' } }),
       prisma.prioridad.findMany({ orderBy: { id: 'asc' } }),
-      prisma.tecnico.findMany({
-        where: { activo: true },
-        include: {
-          usuario: { select: { id: true, nombre: true, correo: true } },
-          especialidades: { include: { especialidad: true } },
+      rol === 'cliente' ? [] : prisma.tecnico.findMany({
+        where: filtroTecnicos,
+        select: {
+          id: true,
+          disponible: true,
+          cargaMaxima: true,
+          usuario: { select: { nombre: true } },
+          especialidades: { select: { especialidad: { select: { nombre: true } } } },
           asignaciones: {
+            select: { id: true },
             where: {
               activa: true,
               solicitud: { estado: { esFinal: false } },

@@ -1,17 +1,21 @@
 // Controlador: recibe la petición HTTP, llama al servicio y responde con formato { data, error }
 // (I2 - Joseph Chicaiza & I1 - José Villamar)
 const solicitudService = require('../services/solicitud.service');
+const { crearError } = require('../middlewares/errorHandler');
 
 function obtenerContextoUsuario(req) {
-  if (req.usuario) return req.usuario;
-  if (req.user)    return req.user;
-
-  return {
-    id:        req.headers['x-usuario-id'] ? Number(req.headers['x-usuario-id']) : (req.body?.usuarioId || req.body?.creadaPorId || null),
-    rol:       req.headers['x-rol']        ? String(req.headers['x-rol']).toLowerCase() : 'administrador',
-    clienteId: req.headers['x-cliente-id'] ? Number(req.headers['x-cliente-id']) : (req.body?.clienteId || null),
-    tecnicoId: req.headers['x-tecnico-id'] ? Number(req.headers['x-tecnico-id']) : null,
-  };
+  const usuario = req.usuario;
+  if (!Number.isSafeInteger(usuario?.id) || usuario.id <= 0 || !usuario.rol) {
+    throw crearError(401, 'Contexto de autenticación incompleto', 'NO_AUTENTICADO');
+  }
+  if (!['administrador', 'coordinador', 'cliente', 'tecnico'].includes(usuario.rol)) {
+    throw crearError(403, 'Rol no autorizado', 'SIN_PERMISO');
+  }
+  if (usuario.rol === 'cliente' && (!Number.isSafeInteger(usuario.clienteId) || usuario.clienteId <= 0)) {
+    throw crearError(401, 'Perfil de cliente incompleto', 'NO_AUTENTICADO');
+  }
+  // El servicio también identifica al técnico por su usuario autenticado.
+  return usuario;
 }
 
 const solicitudController = {
