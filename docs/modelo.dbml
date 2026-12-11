@@ -196,3 +196,40 @@ Table solicitudes_reapertura {
     (estado, creada_en)
   }
 }
+
+Table mensajes_ayuda {
+  id int [pk, increment]
+  usuario_id int [not null, ref: > usuarios.id]
+  emisor_id int [not null, ref: > usuarios.id]
+  contenido text [not null]
+  es_respuesta_rapida boolean [default: false]
+  leido boolean [default: false]
+  creado_en timestamp
+  indexes {
+    (usuario_id, creado_en)
+    (usuario_id, leido)
+  }
+}
+
+Table reservas_servicio {
+  id int [pk, increment]
+  codigo varchar [unique, not null]
+  cliente_id int [not null, ref: > clientes.id]
+  sede_id int [not null, ref: > sedes.id]
+  categoria_id int [not null, ref: > categorias_servicio.id]
+  tecnico_id int [ref: > tecnicos.id]
+  creado_por_id int [not null, ref: > usuarios.id]
+  fecha_programada timestamp [not null]
+  franja_horaria varchar [not null]
+  equipo_afectado varchar
+  observaciones text [not null]
+  estado varchar [default: 'pendiente']
+  motivo_estado text
+  creado_en timestamp
+  actualizado_en timestamp
+  indexes {
+    (cliente_id, fecha_programada)
+    (tecnico_id, estado)
+    (estado, fecha_programada)
+  }
+}
