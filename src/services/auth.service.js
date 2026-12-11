@@ -34,6 +34,128 @@ function formatearUsuarioAuth(u) {
 }
 
 const authService = {
+
+  // POST /api/auth/registro — Registro publico de Cliente (Usuario + Empresa + Sede principal)
+  async registrarCliente({
+    nombre,
+    correo,
+    password,
+    razonSocial,
+    identificacion,
+    telefono,
+    sedeNombre,
+    sedeDireccion,
+    sedeCiudad,
+  }) {
+    const nombreLimpio = String(nombre || '').trim();
+    const correoLimpio = String(correo || '').trim().toLowerCase();
+    const passStr = String(password || '');
+    const razonLimpia = String(razonSocial || '').trim();
+    const idLimpia = String(identificacion || '').trim();
+    const dirLimpia = String(sedeDireccion || '').trim();
+    const sedeNomLimpio = String(sedeNombre || 'Matriz').trim() || 'Matriz';
+    const ciudadLimpia = String(sedeCiudad || 'Guayaquil').trim() || 'Guayaquil';
+    const telLimpio = telefono ? String(telefono).trim() : null;
+
+    if (nombreLimpio.length < 2) {
+      throw crearError(422, 'El nombre completo es obligatorio (mínimo 2 caracteres)', 'VALIDACION_FALLIDA');
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correoLimpio)) {
+      throw crearError(422, 'Ingresa un correo electrónico válido', 'VALIDACION_FALLIDA');
+    }
+    if (passStr.length < 6) {
+      throw crearError(422, 'La contraseña debe tener al menos 6 caracteres', 'VALIDACION_FALLIDA');
+    }
+    if (razonLimpia.length < 2) {
+      throw crearError(422, 'La razón social o nombre de empresa es obligatoria', 'VALIDACION_FALLIDA');
+    }
+    if (idLimpia.length < 6) {
+      throw crearError(422, 'La identificación (RUC o cédula) es obligatoria', 'VALIDACION_FALLIDA');
+    }
+    if (dirLimpia.length < 4) {
+      throw crearError(422, 'La dirección de la sede principal es obligatoria', 'VALIDACION_FALLIDA');
+    }
+
+    const [existenteCorreo, existenteId, rolCliente] = await Promise.all([
+      prisma.usuario.findUnique({ where: { correo: correoLimpio }, select: { id: true } }),
+      prisma.cliente.findUnique({ where: { identificacion: idLimpia }, select: { id: true } }),
+      prisma.rol.findUnique({ where: { nombre: 'cliente' } }),
+    ]);
+
+    if (existenteCorreo) {
+      throw crearError(409, 'Ya existe una cuenta registrada con ese correo electrónico', 'CONFLICTO');
+    }
+    if (existenteId) {
+      throw crearError(409, 'Ya existe una empresa registrada con esa identificación (RUC/cédula)', 'CONFLICTO');
+    }
+    if (!rolCliente) {
+      throw crearError(500, 'No se encontró el rol cliente en la base de datos', 'ERROR_INTERNO');
+    }
+
+    const passwordHash = await hashPassword(passStr);
+
+    let creado;
+    try {
+      creado = await prisma.$transaction(async (tx) => {
+        const usuario = await tx.usuario.create({
+          data: {
+            nombre: nombreLimpio,
+            correo: correoLimpio,
+            passwordHash,
+            rolId: rolCliente.id,
+            activo: true,
+          },
+        });
+        const cliente = await tx.cliente.create({
+          data: {
+            usuarioId: usuario.id,
+            razonSocial: razonLimpia,
+            identificacion: idLimpia,
+            telefono: telLimpio,
+            activo: true,
+          },
+        });
+        const sede = await tx.sede.create({
+          data: {
+            clienteId: cliente.id,
+            nombre: sedeNomLimpio,
+            direccion: dirLimpia,
+            ciudad: ciudadLimpia,
+            activa: true,
+          },
+        });
+        return {
+          ...usuario,
+          rol: rolCliente,
+          cliente: { ...cliente, sedes: [sede] },
+          tecnico: null,
+        };
+      });
+    } catch (err) {
+      if (err && err.code === 'P2002') {
+        throw crearError(409, 'El correo o la identificación ya están registrados', 'CONFLICTO');
+      }
+      throw err;
+    }
+
+    const usuarioFormateado = formatearUsuarioAuth(creado);
+    const payload = {
+      id: usuarioFormateado.id,
+      nombre: usuarioFormateado.nombre,
+      correo: usuarioFormateado.correo,
+      rol: usuarioFormateado.rol,
+      clienteId: usuarioFormateado.clienteId,
+      tecnicoId: null,
+    };
+    const { token, expiraEn } = generarToken(payload);
+
+    return {
+      token,
+      expiraEn,
+      usuario: usuarioFormateado,
+    };
+  },
+
   // POST /api/auth/login
   async login({ correo, password }) {
     if (!correo || !password) {

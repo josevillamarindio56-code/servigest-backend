@@ -2,6 +2,16 @@
 const authService = require('../services/auth.service');
 
 const authController = {
+  // POST /api/auth/registro
+  async registro(req, res, next) {
+    try {
+      const resultado = await authService.registrarCliente(req.body || {});
+      res.status(201).json({ data: resultado, error: null });
+    } catch (err) {
+      next(err);
+    }
+  },
+
   // POST /api/auth/login
   async login(req, res, next) {
     try {

@@ -18,6 +18,8 @@ const adjuntosRoutes = require('./src/routes/adjuntos.routes');
 const notificacionesRoutes = require('./src/routes/notificaciones.routes');
 const dashboardRoutes = require('./src/routes/dashboard.routes');
 const reaperturasRoutes = require('./src/routes/reaperturas.routes');
+const ayudaRoutes = require('./src/routes/ayuda.routes');
+const reservasRoutes = require('./src/routes/reservas.routes');
 const openapi = require('./src/docs/openapi');
 const { validarConfiguracionJwt } = require('./src/utils/seguridad');
 
@@ -64,6 +66,8 @@ app.use('/api', adjuntosRoutes);
 app.use('/api/notificaciones', notificacionesRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/reaperturas', reaperturasRoutes);
+app.use('/api/ayuda', ayudaRoutes);
+app.use('/api/reservas', reservasRoutes);
 
 // Ruta base — redirige a /api/salud
 app.get('/', (req, res) => {

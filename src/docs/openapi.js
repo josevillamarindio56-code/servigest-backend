@@ -240,6 +240,66 @@ module.exports = {
         responses: { 200: { description: 'Servidor activo' } },
       },
     },
+
+    '/api/auth/registro': {
+      post: {
+        tags: ['Autenticación y Perfil'],
+        summary: 'Registrar nueva cuenta de cliente con empresa y sede principal (devuelve JWT)',
+        responses: { 201: { description: 'Cuenta creada e inicio de sesión automático' }, 409: { description: 'Correo o identificación duplicada' }, 422: { description: 'Datos inválidos' } },
+      },
+    },
+    '/api/ayuda/faq': {
+      get: {
+        tags: ['Chat de Ayuda'],
+        summary: 'Obtener preguntas frecuentes rápidas del asistente de ayuda',
+        security: [{ bearerAuth: [] }],
+        responses: { 200: { description: 'Lista de preguntas frecuentes' } },
+      },
+    },
+    '/api/ayuda/conversaciones': {
+      get: {
+        tags: ['Chat de Ayuda'],
+        summary: 'Listar hilos de soporte (solo Coordinador y Administrador)',
+        security: [{ bearerAuth: [] }],
+        responses: { 200: { description: 'Conversaciones de ayuda' }, 403: { description: 'Sin permiso' } },
+      },
+    },
+    '/api/ayuda/mensajes': {
+      get: {
+        tags: ['Chat de Ayuda'],
+        summary: 'Listar mensajes del hilo de ayuda del usuario o hilo seleccionado por soporte',
+        security: [{ bearerAuth: [] }],
+        responses: { 200: { description: 'Mensajes del hilo' } },
+      },
+      post: {
+        tags: ['Chat de Ayuda'],
+        summary: 'Enviar mensaje de ayuda en tiempo real (persistido en PostgreSQL y emitido por SSE)',
+        security: [{ bearerAuth: [] }],
+        responses: { 201: { description: 'Mensaje enviado' }, 422: { description: 'Mensaje vacío o inválido' } },
+      },
+    },
+    '/api/reservas': {
+      get: {
+        tags: ['Reservas e Historial'],
+        summary: 'Consultar historial de reservas filtrado por rol, estado, fechas y búsqueda',
+        security: [{ bearerAuth: [] }],
+        responses: { 200: { description: 'Historial paginado y resumen de reservas' } },
+      },
+      post: {
+        tags: ['Reservas e Historial'],
+        summary: 'Agendar nueva reserva de servicio técnico (Cliente, Coordinador o Administrador)',
+        security: [{ bearerAuth: [] }],
+        responses: { 201: { description: 'Reserva registrada con código RES-YYYY-XXXX' }, 422: { description: 'Datos inválidos' } },
+      },
+    },
+    '/api/reservas/{id}/estado': {
+      patch: {
+        tags: ['Reservas e Historial'],
+        summary: 'Actualizar estado de una reserva (confirmar/asignar, en_curso, completada o cancelada)',
+        security: [{ bearerAuth: [] }],
+        responses: { 200: { description: 'Estado actualizado' }, 403: { description: 'Sin permiso' }, 409: { description: 'Reserva en estado final' } },
+      },
+    },
     '/api/auth/login': {
       post: {
         tags: ['Autenticación y Perfil'],

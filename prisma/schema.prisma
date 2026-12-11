@@ -42,6 +42,9 @@ model Usuario {
   tokensRecuperacion TokenRecuperacion[]
   peticionesReaperturaSolicitadas SolicitudReapertura[] @relation("PeticionSolicitadaPor")
   peticionesReaperturaEvaluadas   SolicitudReapertura[] @relation("PeticionEvaluadaPor")
+  mensajesAyudaHilo               MensajeAyuda[]        @relation("ChatAyudaPropietario")
+  mensajesAyudaEnviados           MensajeAyuda[]        @relation("ChatAyudaEmisor")
+  reservasCreadas                 ReservaServicio[]     @relation("ReservaCreadaPor")
 
   @@index([rolId])
   @@map("usuarios")
@@ -75,6 +78,7 @@ model Cliente {
   usuario     Usuario     @relation(fields: [usuarioId], references: [id])
   sedes       Sede[]
   solicitudes Solicitud[]
+  reservas    ReservaServicio[]
 
   @@map("clientes")
 }
@@ -89,6 +93,7 @@ model Sede {
 
   cliente     Cliente     @relation(fields: [clienteId], references: [id])
   solicitudes Solicitud[]
+  reservas    ReservaServicio[]
 
   @@unique([clienteId, nombre])
   @@map("sedes")
@@ -116,6 +121,7 @@ model Tecnico {
   usuario        Usuario               @relation(fields: [usuarioId], references: [id])
   especialidades TecnicoEspecialidad[]
   asignaciones   Asignacion[]
+  reservas       ReservaServicio[]
 
   @@map("tecnicos")
 }
@@ -139,6 +145,7 @@ model CategoriaServicio {
 
   especialidad Especialidad @relation(fields: [especialidadId], references: [id])
   solicitudes  Solicitud[]
+  reservas     ReservaServicio[]
 
   @@index([especialidadId])
   @@map("categorias_servicio")
@@ -297,4 +304,52 @@ model SolicitudReapertura {
   @@index([solicitudId, estado])
   @@index([estado, creadaEn])
   @@map("solicitudes_reapertura")
+}
+
+// ---------- Chat de ayuda y reservas de servicio ----------
+
+model MensajeAyuda {
+  id                Int      @id @default(autoincrement())
+  usuarioId         Int      @map("usuario_id")
+  emisorId          Int      @map("emisor_id")
+  contenido         String
+  esRespuestaRapida Boolean  @default(false) @map("es_respuesta_rapida")
+  leido             Boolean  @default(false)
+  creadoEn          DateTime @default(now()) @map("creado_en")
+
+  usuario Usuario @relation("ChatAyudaPropietario", fields: [usuarioId], references: [id], onDelete: Cascade)
+  emisor  Usuario @relation("ChatAyudaEmisor", fields: [emisorId], references: [id])
+
+  @@index([usuarioId, creadoEn])
+  @@index([usuarioId, leido])
+  @@map("mensajes_ayuda")
+}
+
+model ReservaServicio {
+  id              Int      @id @default(autoincrement())
+  codigo          String   @unique
+  clienteId       Int      @map("cliente_id")
+  sedeId          Int      @map("sede_id")
+  categoriaId     Int      @map("categoria_id")
+  tecnicoId       Int?     @map("tecnico_id")
+  creadoPorId     Int      @map("creado_por_id")
+  fechaProgramada DateTime @map("fecha_programada")
+  franjaHoraria   String   @map("franja_horaria")
+  equipoAfectado  String?  @map("equipo_afectado")
+  observaciones   String
+  estado          String   @default("pendiente") // pendiente, confirmada, en_curso, completada, cancelada
+  motivoEstado    String?  @map("motivo_estado")
+  creadoEn        DateTime @default(now()) @map("creado_en")
+  actualizadoEn   DateTime @updatedAt @map("actualizado_en")
+
+  cliente   Cliente           @relation(fields: [clienteId], references: [id])
+  sede      Sede              @relation(fields: [sedeId], references: [id])
+  categoria CategoriaServicio @relation(fields: [categoriaId], references: [id])
+  tecnico   Tecnico?          @relation(fields: [tecnicoId], references: [id])
+  creadoPor Usuario           @relation("ReservaCreadaPor", fields: [creadoPorId], references: [id])
+
+  @@index([clienteId, fechaProgramada])
+  @@index([tecnicoId, estado])
+  @@index([estado, fechaProgramada])
+  @@map("reservas_servicio")
 }
